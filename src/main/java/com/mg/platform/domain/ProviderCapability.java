@@ -41,4 +41,19 @@ public class ProviderCapability extends BaseEntity {
 
     @Column(name = "default_params_json", columnDefinition = "JSON")
     private String defaultParamsJson;
+
+    @Column(name = "input_max_bytes")
+    private Long inputMaxBytes;
+
+    @Column(name = "input_max_side")
+    private Integer inputMaxSide;
+
+    @Column(name = "input_max_pixels")
+    private Long inputMaxPixels;
+
+    @Column(name = "accept_formats", columnDefinition = "JSON")
+    private String acceptFormats;
+
+    @Column(name = "default_quality")
+    private Integer defaultQuality;
 }

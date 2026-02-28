@@ -84,6 +84,11 @@ public class ProviderAdminService {
         capability.setPriority(request.getPriority() != null ? request.getPriority() : 100);
         capability.setDefaultTimeoutMs(request.getDefaultTimeoutMs() != null ? request.getDefaultTimeoutMs() : 8000);
         capability.setDefaultParamsJson(request.getDefaultParamsJson());
+        capability.setInputMaxBytes(request.getInputMaxBytes());
+        capability.setInputMaxSide(request.getInputMaxSide());
+        capability.setInputMaxPixels(request.getInputMaxPixels());
+        capability.setAcceptFormats(request.getAcceptFormats());
+        capability.setDefaultQuality(request.getDefaultQuality());
         return capabilityRepository.save(capability);
     }
 
@@ -114,6 +119,21 @@ public class ProviderAdminService {
         }
         if (request.getDefaultParamsJson() != null) {
             capability.setDefaultParamsJson(request.getDefaultParamsJson());
+        }
+        if (request.getInputMaxBytes() != null) {
+            capability.setInputMaxBytes(request.getInputMaxBytes());
+        }
+        if (request.getInputMaxSide() != null) {
+            capability.setInputMaxSide(request.getInputMaxSide());
+        }
+        if (request.getInputMaxPixels() != null) {
+            capability.setInputMaxPixels(request.getInputMaxPixels());
+        }
+        if (request.getAcceptFormats() != null) {
+            capability.setAcceptFormats(request.getAcceptFormats());
+        }
+        if (request.getDefaultQuality() != null) {
+            capability.setDefaultQuality(request.getDefaultQuality());
         }
         // capability 字段不允许修改
 
@@ -184,6 +204,11 @@ public class ProviderAdminService {
         private Integer priority;
         private Integer defaultTimeoutMs;
         private String defaultParamsJson;
+        private Long inputMaxBytes;
+        private Integer inputMaxSide;
+        private Long inputMaxPixels;
+        private String acceptFormats; // JSON 字符串
+        private Integer defaultQuality;
     }
 
     @Data
@@ -193,6 +218,11 @@ public class ProviderAdminService {
         private Integer priority;
         private Integer defaultTimeoutMs;
         private String defaultParamsJson;
+        private Long inputMaxBytes;
+        private Integer inputMaxSide;
+        private Long inputMaxPixels;
+        private String acceptFormats; // JSON 字符串
+        private Integer defaultQuality;
     }
 
     @Data

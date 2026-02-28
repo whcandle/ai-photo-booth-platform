@@ -19,6 +19,12 @@ public interface ActivityTemplateRepository extends JpaRepository<ActivityTempla
 
     Optional<ActivityTemplate> findByActivityIdAndTemplateVersionId(Long activityId, Long templateVersionId);
     void deleteByActivityIdAndTemplateVersionId(Long activityId, Long templateVersionId);
+    
+    // Check if template version is referenced by any activity
+    boolean existsByTemplateVersionId(Long templateVersionId);
+    
+    // Count how many activities reference this template version
+    long countByTemplateVersionId(Long templateVersionId);
 
     /**
      * 查询活动已绑定的模板版本（启用状态），使用 JOIN FETCH 避免 N+1 问题

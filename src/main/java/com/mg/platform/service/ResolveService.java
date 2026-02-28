@@ -84,7 +84,10 @@ public class ResolveService {
         // 10. 查询并解密 API Key
         AiResolveResponse.Auth auth = getApiKeyAuth(provider.getId());
 
-        // 11. 构建响应
+        // 11. 构建 constraints（从 ProviderCapability 读取）
+        AiResolveResponse.InputConstraints constraints = buildConstraints(selectedCapability);
+
+        // 12. 构建响应
         AiResolveResponse response = new AiResolveResponse();
         response.setMode("direct");
         response.setCapability(request.getCapability());
@@ -95,6 +98,7 @@ public class ResolveService {
         direct.setAuth(auth);
         direct.setTimeoutMs(timeoutMs);
         direct.setParams(params);
+        direct.setConstraints(constraints);
 
         response.setDirect(direct);
 
@@ -314,6 +318,53 @@ public class ResolveService {
         }
 
         return params;
+    }
+
+    /**
+     * 从 ProviderCapability 构建 InputConstraints
+     * @param capability ProviderCapability 对象
+     * @return InputConstraints 对象，如果所有字段都为空则返回 null
+     */
+    private AiResolveResponse.InputConstraints buildConstraints(ProviderCapability capability) {
+        // 如果所有约束字段都为空，返回 null（向后兼容）
+        if (capability.getInputMaxBytes() == null
+                && capability.getInputMaxSide() == null
+                && capability.getInputMaxPixels() == null
+                && (capability.getAcceptFormats() == null || capability.getAcceptFormats().trim().isEmpty())
+                && capability.getDefaultQuality() == null) {
+            return null;
+        }
+
+        AiResolveResponse.InputConstraints constraints = new AiResolveResponse.InputConstraints();
+        constraints.setMaxBytes(capability.getInputMaxBytes());
+        constraints.setMaxSide(capability.getInputMaxSide());
+        constraints.setMaxPixels(capability.getInputMaxPixels());
+        constraints.setDefaultQuality(capability.getDefaultQuality());
+
+        // 解析 acceptFormats JSON 字符串为 List<String>
+        List<String> acceptFormats = parseAcceptFormats(capability.getAcceptFormats());
+        constraints.setAcceptFormats(acceptFormats);
+
+        return constraints;
+    }
+
+    /**
+     * 解析 acceptFormats JSON 字符串为 List<String>
+     * 如果为空或解析失败，返回 null（让客户端使用自己的默认 profile）
+     * @param acceptFormatsJson JSON 字符串
+     * @return List<String> 或 null
+     */
+    private List<String> parseAcceptFormats(String acceptFormatsJson) {
+        if (acceptFormatsJson == null || acceptFormatsJson.trim().isEmpty()) {
+            return null;
+        }
+
+        try {
+            return objectMapper.readValue(acceptFormatsJson, new TypeReference<List<String>>() {});
+        } catch (Exception e) {
+            log.warn("Failed to parse acceptFormats JSON: {}", acceptFormatsJson, e);
+            return null;
+        }
     }
 
     /**
