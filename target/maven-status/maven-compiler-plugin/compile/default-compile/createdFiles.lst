@@ -40,6 +40,7 @@ com\mg\platform\service\ProviderAdminService$CreateApiKeyRequest.class
 com\mg\platform\repo\DeviceActivityAssignmentRepository.class
 com\mg\platform\service\DeviceService$HandshakeResponse.class
 com\mg\platform\common\util\CryptoUtil.class
+com\mg\platform\service\ResolveService$4.class
 com\mg\platform\repo\CapabilityRoutingPolicyRepository.class
 com\mg\platform\repo\UserRepository.class
 com\mg\platform\web\merchant\MerchantController$BindTemplateVersionsRequest.class
@@ -58,6 +59,7 @@ com\mg\platform\common\dto\AiResolveResponse$Direct.class
 com\mg\platform\web\ai\ResolveController.class
 com\mg\platform\web\admin\RoutingPolicyAdminController.class
 com\mg\platform\service\ResolveService.class
+com\mg\platform\common\dto\AiResolveResponse$InputConstraints.class
 com\mg\platform\repo\ProviderApiKeyRepository.class
 com\mg\platform\service\ProviderAdminService.class
 com\mg\platform\service\MerchantService$CreateActivityRequest.class

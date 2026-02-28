@@ -47,3 +47,9 @@ jwt:
 crypto:
   api-key:
     secret: default-secret-key-16 # 16 bytes for AES-128, change in production
+
+designer:
+  storage:
+    base-path: ./storage/designer
+  pipeline:
+    url: http://localhost:9002

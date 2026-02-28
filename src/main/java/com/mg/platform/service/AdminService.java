@@ -39,6 +39,7 @@ public class AdminService {
         template.setName(request.getName());
         template.setDescription(request.getDescription());
         template.setType(request.getType());
+        template.setDesignerType(request.getDesignerType() != null ? request.getDesignerType() : "GENERIC_V1");
         template.setStatus("ACTIVE");
         template.setContentJson(request.getContentJson());
         template.setCoverUrl(request.getCoverUrl());
@@ -163,6 +164,7 @@ public class AdminService {
         private String name;
         private String description;
         private String type;
+        private String designerType;
         private String contentJson;
         private String coverUrl;
     }

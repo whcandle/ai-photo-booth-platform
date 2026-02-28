@@ -29,6 +29,9 @@ public class Template extends BaseEntity {
     @Column(nullable = false, length = 32)
     private String type = "IMAGE"; // IMAGE/VIDEO
 
+    @Column(name = "designer_type", nullable = false, length = 32)
+    private String designerType = "GENERIC_V1"; // ID_PHOTO_V1 / STYLE_PORTRAIT_V1 / GENERIC_V1
+
     @Column(length = 64)
     private String modelProvider;
 
