@@ -2,7 +2,6 @@ package com.mg.platform.service;
 
 import com.mg.platform.common.dto.PageResponse;
 import com.mg.platform.domain.Activity;
-import com.mg.platform.domain.ActivityTemplate;
 import com.mg.platform.domain.Device;
 import com.mg.platform.domain.DeviceActivityAssignment;
 import com.mg.platform.domain.Merchant;
@@ -13,6 +12,7 @@ import com.mg.platform.repo.ActivityTemplateRepository;
 import com.mg.platform.repo.DeviceActivityAssignmentRepository;
 import com.mg.platform.repo.DeviceRepository;
 import com.mg.platform.repo.TemplateVersionRepository;
+import com.mg.platform.security.MerchantApiAuthorizationHelper;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -39,8 +39,10 @@ public class MerchantService {
     private final DeviceRepository deviceRepository;
     private final DeviceActivityAssignmentRepository assignmentRepository;
     private final TemplateVersionRepository templateVersionRepository;
+    private final MerchantApiAuthorizationHelper merchantApiAuthorizationHelper;
 
     public List<Activity> getMerchantActivities(Long merchantId) {
+        merchantApiAuthorizationHelper.assertAdminOrSameMerchant(merchantId);
         return activityRepository.findByMerchantId(merchantId);
     }
 
@@ -65,6 +67,7 @@ public class MerchantService {
             String sort,
             String direction
     ) {
+        merchantApiAuthorizationHelper.assertAdminOrSameMerchant(merchantId);
         // 参数默认值处理
         int finalPage = page < 0 ? 0 : page;
         int finalSize = size <= 0 ? 20 : (size > 100 ? 100 : size);
@@ -127,11 +130,13 @@ public class MerchantService {
 
     @Transactional(readOnly = true)
     public Activity getActivityById(Long activityId) {
+        merchantApiAuthorizationHelper.assertAdminOrOwnsActivity(activityId);
         return activityRepository.findById(activityId)
                 .orElseThrow(() -> new RuntimeException("Activity not found: " + activityId));
     }
 
     public Activity createActivity(Long merchantId, CreateActivityRequest request) {
+        merchantApiAuthorizationHelper.assertAdminOrSameMerchant(merchantId);
         Merchant merchant = new Merchant();
         merchant.setId(merchantId);
 
@@ -156,6 +161,7 @@ public class MerchantService {
     public void bindTemplateVersionsToActivity(Long activityId, List<Long> templateVersionIds) {
         Activity activity = activityRepository.findById(activityId)
                 .orElseThrow(() -> new RuntimeException("Activity not found"));
+        merchantApiAuthorizationHelper.assertAdminOrSameMerchant(activity.getMerchant().getId());
 
         // 1) 先删除该活动的所有旧绑定（全量覆盖语义）
         activityTemplateRepository.deleteByActivityId(activityId);
@@ -191,6 +197,7 @@ public class MerchantService {
      */
     @Transactional
     public void bindTemplatesToActivity(Long activityId, List<Long> templateIds) {
+        merchantApiAuthorizationHelper.assertAdminOrOwnsActivity(activityId);
         // 将 templateIds 转换为对应的最新 templateVersionIds
         List<Long> templateVersionIds = templateIds.stream()
                 .map(templateId -> {
@@ -220,6 +227,8 @@ public class MerchantService {
     public void bindDevicesToActivity(Long activityId, List<Long> deviceIds) {
         Activity activity = activityRepository.findById(activityId)
                 .orElseThrow(() -> new RuntimeException("Activity not found"));
+        merchantApiAuthorizationHelper.assertAdminOrSameMerchant(activity.getMerchant().getId());
+        Long activityMerchantId = activity.getMerchant().getId();
 
         // 空列表视为"全部取消绑定"
         if (deviceIds == null || deviceIds.isEmpty()) {
@@ -252,6 +261,9 @@ public class MerchantService {
         for (Long deviceId : desiredIds) {
             Device device = deviceRepository.findById(deviceId)
                     .orElseThrow(() -> new RuntimeException("Device not found: " + deviceId));
+            if (!device.getMerchant().getId().equals(activityMerchantId)) {
+                throw new RuntimeException("Device does not belong to this merchant: " + deviceId);
+            }
 
             // 查找是否已存在绑定（可能是 INACTIVE 状态）
             java.util.Optional<DeviceActivityAssignment> existingAssignment = 
@@ -281,6 +293,7 @@ public class MerchantService {
      */
     @Transactional(readOnly = true)
     public List<Long> getActivityDeviceIds(Long activityId) {
+        merchantApiAuthorizationHelper.assertAdminOrOwnsActivity(activityId);
         activityRepository.findById(activityId)
                 .orElseThrow(() -> new RuntimeException("Activity not found"));
 
@@ -290,11 +303,57 @@ public class MerchantService {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * 查询某个活动当前已绑定的设备列表（仅 ACTIVE 绑定）
+     * 主要用于平台端「活动监管」的可视化展示，不改变绑定/解绑语义。
+     */
+    @Transactional(readOnly = true)
+    public List<ActivityDeviceDto> getActivityDevices(Long activityId) {
+        merchantApiAuthorizationHelper.assertAdminOrOwnsActivity(activityId);
+        activityRepository.findById(activityId)
+                .orElseThrow(() -> new RuntimeException("Activity not found"));
+
+        List<Long> deviceIds = assignmentRepository.findByActivityIdAndStatus(activityId, "ACTIVE")
+                .stream()
+                .map(assignment -> assignment.getDevice().getId())
+                .distinct()
+                .collect(Collectors.toList());
+
+        if (deviceIds.isEmpty()) {
+            return List.of();
+        }
+
+        // Use a lightweight DTO to avoid serializing `Device` entity with lazy-loaded relations.
+        return deviceRepository.findAllById(deviceIds)
+                .stream()
+                .map(d -> {
+                    ActivityDeviceDto dto = new ActivityDeviceDto();
+                    dto.setId(d.getId());
+                    dto.setDeviceCode(d.getDeviceCode());
+                    dto.setName(d.getName());
+                    dto.setStatus(d.getStatus());
+                    dto.setLastSeenAt(d.getLastSeenAt());
+                    return dto;
+                })
+                .collect(Collectors.toList());
+    }
+
+    @Data
+    public static class ActivityDeviceDto {
+        private Long id;
+        private String deviceCode;
+        private String name;
+        private String status;
+        private java.time.LocalDateTime lastSeenAt;
+    }
+
     public List<Device> getMerchantDevices(Long merchantId) {
+        merchantApiAuthorizationHelper.assertAdminOrSameMerchant(merchantId);
         return deviceRepository.findByMerchantId(merchantId);
     }
 
     public Device createDevice(Long merchantId, CreateDeviceRequest request) {
+        merchantApiAuthorizationHelper.assertAdminOrSameMerchant(merchantId);
         Merchant merchant = new Merchant();
         merchant.setId(merchantId);
 
@@ -313,6 +372,7 @@ public class MerchantService {
     @Transactional
     public void resetActivityTemplateBindings(Long activityId) {
         // 确认活动存在，避免静默删除错误 ID
+        merchantApiAuthorizationHelper.assertAdminOrOwnsActivity(activityId);
         activityRepository.findById(activityId)
                 .orElseThrow(() -> new RuntimeException("Activity not found"));
 
@@ -324,6 +384,7 @@ public class MerchantService {
      */
     @Transactional(readOnly = true)
     public List<Long> getActivityTemplateVersionIds(Long activityId) {
+        merchantApiAuthorizationHelper.assertAdminOrOwnsActivity(activityId);
         activityRepository.findById(activityId)
                 .orElseThrow(() -> new RuntimeException("Activity not found"));
 
@@ -335,10 +396,11 @@ public class MerchantService {
 
     /**
      * 查询某个活动已绑定的模板版本详细信息列表（按 sortOrder 排序）
-     * 返回包含 templateVersionId, versionSemver, templateId, templateName, coverUrl, sortOrder
+     * 返回包含 templateVersionId, versionSemver, templateId, templateName, coverUrl, designerType, sortOrder
      */
     @Transactional(readOnly = true)
     public List<ActivityBoundTemplateVersionDto> getActivityBoundTemplateVersions(Long activityId) {
+        merchantApiAuthorizationHelper.assertAdminOrOwnsActivity(activityId);
         activityRepository.findById(activityId)
                 .orElseThrow(() -> new RuntimeException("Activity not found"));
 
@@ -355,6 +417,8 @@ public class MerchantService {
                     dto.setTemplateId(t.getId());
                     dto.setTemplateName(t.getName());
                     dto.setCoverUrl(t.getCoverUrl());
+                    // Phase 3/4: 透传模板根属性 designerType（任意合法入库值，含 AdminService.NEW_DESIGNER_TYPE）；不改变既有返回结构。
+                    dto.setDesignerType(t.getDesignerType());
                     dto.setSortOrder(at.getSortOrder() != null ? at.getSortOrder() : 0);
                     return dto;
                 })
@@ -367,6 +431,7 @@ public class MerchantService {
      */
     @Transactional(readOnly = true)
     public List<TemplateVersionInfo> getAvailableTemplateVersions() {
+        merchantApiAuthorizationHelper.assertAdminOrMerchantWithAssignment();
         List<TemplateVersion> versions = templateVersionRepository.findAll().stream()
                 .filter(tv -> "ACTIVE".equals(tv.getStatus()))
                 .filter(tv -> tv.getTemplate() != null && "ACTIVE".equals(tv.getTemplate().getStatus()))
@@ -379,10 +444,13 @@ public class MerchantService {
                     info.setTemplateVersionId(tv.getId());
                     info.setVersionSemver(tv.getVersion());
                     info.setPackageUrl(tv.getPackageUrl());
+                    info.setPackageObjectKey(tv.getPackageObjectKey());
                     info.setChecksum(tv.getChecksum());
                     info.setTemplateId(t.getId());
                     info.setTemplateName(t.getName());
                     info.setCoverUrl(t.getCoverUrl());
+                    // Phase 3/4: 透传 designerType（含 NEW_DESIGNER_TYPE）；不影响旧字段兼容。
+                    info.setDesignerType(t.getDesignerType());
                     return info;
                 })
                 .collect(Collectors.toList());
@@ -407,10 +475,12 @@ public class MerchantService {
         private Long templateVersionId;
         private String versionSemver;
         private String packageUrl;
+        private String packageObjectKey;
         private String checksum;
         private Long templateId;
         private String templateName;
         private String coverUrl;
+        private String designerType;
     }
 
     @Data
@@ -432,6 +502,7 @@ public class MerchantService {
         private Long templateId;
         private String templateName;
         private String coverUrl;
+        private String designerType;
         private Integer sortOrder;
     }
 }

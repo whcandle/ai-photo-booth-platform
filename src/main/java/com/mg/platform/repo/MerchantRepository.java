@@ -9,4 +9,6 @@ import java.util.Optional;
 @Repository
 public interface MerchantRepository extends JpaRepository<Merchant, Long> {
     Optional<Merchant> findByCode(String code);
+
+    boolean existsByCodeAndIdNot(String code, Long id);
 }

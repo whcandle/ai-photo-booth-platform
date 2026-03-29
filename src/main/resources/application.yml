@@ -3,9 +3,9 @@ spring:
     name: ai-photo-booth-platform
 
   datasource:
-    url: jdbc:mysql://localhost:3306/ai_photo_booth?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://111.228.15.183:13306/ai-photo?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root
-    password: 1
+    password: root@123456
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
       maximum-pool-size: 10
@@ -53,3 +53,13 @@ designer:
     base-path: ./storage/designer
   pipeline:
     url: http://localhost:9002
+
+# OSS — set OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET in env for real uploads; do not commit keys.
+oss:
+  endpoint: ${OSS_ENDPOINT:oss-cn-beijing.aliyuncs.com}
+  bucket-name: ${OSS_BUCKET_NAME:temp-photo-2026}
+  access-key-id: ${OSS_ACCESS_KEY_ID:}
+  access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+  sign-expire-minutes:
+    template: ${OSS_SIGN_EXPIRE_TEMPLATE:10}
+    file: ${OSS_SIGN_EXPIRE_FILE:1440}

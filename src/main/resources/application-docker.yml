@@ -1,0 +1,66 @@
+spring:
+  application:
+    name: ai-photo-booth-platform
+
+  datasource:
+    url: jdbc:mysql://${DB_HOST:mysql}:${DB_PORT:3306}/${DB_NAME:ai_photo_booth}?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root123}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 5
+      connection-timeout: 30000
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+        format_sql: true
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    encoding: UTF-8
+
+server:
+  port: ${SERVER_PORT:8089}
+  servlet:
+    context-path: /
+
+logging:
+  level:
+    root: INFO
+    com.mg.platform: DEBUG
+    org.springframework.security: DEBUG
+    org.hibernate.SQL: INFO
+    org.hibernate.type.descriptor.sql.BasicBinder: WARN
+
+jwt:
+  secret: ${JWT_SECRET:your-secret-key-change-this-in-production-min-256-bits}
+  expiration: ${JWT_EXPIRATION:86400000} # 24 hours in milliseconds
+
+crypto:
+  api-key:
+    secret: ${CRYPTO_API_KEY_SECRET:default-secret-key-16} # 16 bytes for AES-128, change in production
+
+designer:
+  storage:
+    base-path: ${DESIGNER_STORAGE_BASE_PATH:/app/storage/designer}
+  pipeline:
+    url: http://${PIPELINE_HOST:pipeline}:${PIPELINE_PORT:9002}
+
+# OSS配置
+oss:
+  endpoint: ${OSS_ENDPOINT:oss-cn-beijing.aliyuncs.com}
+  bucket-name: ${OSS_BUCKET_NAME:temp-photo-2026}
+  access-key-id: ${OSS_ACCESS_KEY_ID:}
+  access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+  # 签名URL过期时间（分钟）
+  sign-expire-minutes:
+    template: ${OSS_SIGN_EXPIRE_TEMPLATE:10}    # 模板包下载URL有效期10分钟
+    file: ${OSS_SIGN_EXPIRE_FILE:1440}      # 成品图片URL有效期24小时（1440分钟）

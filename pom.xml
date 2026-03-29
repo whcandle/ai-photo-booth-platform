@@ -124,6 +124,22 @@
       <artifactId>spring-security-test</artifactId>
       <scope>test</scope>
     </dependency>
+
+
+    <!-- 阿里云OSS SDK -->
+    <dependency>
+      <groupId>com.aliyun.oss</groupId>
+      <artifactId>aliyun-sdk-oss</artifactId>
+      <version>3.18.0</version>
+    </dependency>
+    <!-- 日期工具（可选，简化过期时间处理） -->
+<!--    <dependency>-->
+<!--      <groupId>java.time</groupId>-->
+<!--      <artifactId>java.time-api</artifactId>-->
+<!--      <version>1.8.0</version>-->
+<!--      <scope>provided</scope>-->
+<!--    </dependency>-->
+
   </dependencies>
 
   <build>
@@ -132,6 +148,7 @@
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
         <configuration>
+          <mainClass>com.mg.platform.PlatformApplication</mainClass>
           <excludes>
             <exclude>
               <groupId>org.projectlombok</groupId>

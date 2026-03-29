@@ -22,6 +22,9 @@ public class TemplateVersion extends BaseEntity {
     @Column(name = "package_url", nullable = false, length = 512)
     private String packageUrl;
 
+    @Column(name = "package_object_key", length = 512)
+    private String packageObjectKey;
+
     @Column(length = 128)
     private String checksum;
 

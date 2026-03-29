@@ -16,9 +16,16 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class AdminService {
+    // Phase 1: designerType 收口（创建入口统一校验与默认值）
+    /** 新增类型占位：仅输入层合法化；Designer 生成/导出在后续 Phase 接入。 */
+    public static final String NEW_DESIGNER_TYPE = "NEW_DESIGNER_TYPE";
+
+    private static final String DEFAULT_DESIGNER_TYPE = "GENERIC_V1";
+
     private final TemplateRepository templateRepository;
     private final TemplateVersionRepository templateVersionRepository;
     private final ActivityTemplateRepository activityTemplateRepository;
+    private final TemplateTypeRoutingService templateTypeRoutingService;
 
     public List<Template> getAllTemplates(boolean includeDeleted) {
         if (includeDeleted) {
@@ -39,11 +46,28 @@ public class AdminService {
         template.setName(request.getName());
         template.setDescription(request.getDescription());
         template.setType(request.getType());
-        template.setDesignerType(request.getDesignerType() != null ? request.getDesignerType() : "GENERIC_V1");
+        template.setDesignerType(resolveAndValidateDesignerType(request.getDesignerType()));
         template.setStatus("ACTIVE");
         template.setContentJson(request.getContentJson());
         template.setCoverUrl(request.getCoverUrl());
         return templateRepository.save(template);
+    }
+
+    /**
+     * 统一处理 designerType：
+     * 1) 缺省（null/空串/空白）=> 默认 GENERIC_V1（新增类型永远不会作为默认值）
+     * 2) 非法值 => 明确抛错
+     * 3) 收口到单点，避免散落在多个入口
+     * <p>模板根属性 designerType 创建后固定：本服务无模板更新入口；版本更新请求也不携带 designerType。</p>
+     */
+    private String resolveAndValidateDesignerType(String designerType) {
+        String normalized = designerType == null ? null : designerType.trim();
+        if (normalized == null || normalized.isEmpty()) {
+            templateTypeRoutingService.assertEnabledCodeForCreate(DEFAULT_DESIGNER_TYPE);
+            return DEFAULT_DESIGNER_TYPE;
+        }
+        templateTypeRoutingService.assertEnabledCodeForCreate(normalized);
+        return normalized;
     }
 
     public TemplateVersion createTemplateVersion(Long templateId, CreateVersionRequest request) {
@@ -54,6 +78,7 @@ public class AdminService {
         version.setTemplate(template);
         version.setVersion(request.getVersion());
         version.setPackageUrl(request.getPackageUrl());
+        version.setPackageObjectKey(request.getPackageObjectKey());
         version.setChecksum(request.getChecksum());
         version.setManifestJson(request.getManifestJson());
         version.setStatus("ACTIVE");
@@ -87,6 +112,9 @@ public class AdminService {
         // 更新允许编辑的字段（version 不可编辑）
         if (request.getPackageUrl() != null) {
             version.setPackageUrl(request.getPackageUrl());
+        }
+        if (request.getPackageObjectKey() != null) {
+            version.setPackageObjectKey(request.getPackageObjectKey());
         }
         if (request.getChecksum() != null) {
             version.setChecksum(request.getChecksum());
@@ -173,6 +201,7 @@ public class AdminService {
     public static class CreateVersionRequest {
         private String version;
         private String packageUrl;
+        private String packageObjectKey;
         private String checksum;
         private String manifestJson;
     }
@@ -210,6 +239,7 @@ public class AdminService {
     @Data
     public static class UpdateVersionRequest {
         private String packageUrl;
+        private String packageObjectKey;
         private String checksum;
         private String manifestJson;
     }

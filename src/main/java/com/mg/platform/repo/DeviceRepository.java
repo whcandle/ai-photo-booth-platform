@@ -11,6 +11,12 @@ import java.util.Optional;
 
 @Repository
 public interface DeviceRepository extends JpaRepository<Device, Long> {
+    @Query("SELECT d FROM Device d LEFT JOIN FETCH d.merchant")
+    List<Device> findAllWithMerchant();
+
+    @Query("SELECT d FROM Device d LEFT JOIN FETCH d.merchant WHERE d.id = :id")
+    Optional<Device> findByIdWithMerchant(@Param("id") Long id);
+
     @Query("SELECT d FROM Device d JOIN FETCH d.merchant WHERE d.merchant.id = :merchantId AND d.deviceCode = :deviceCode")
     Optional<Device> findByMerchantIdAndDeviceCode(@Param("merchantId") Long merchantId, @Param("deviceCode") String deviceCode);
     

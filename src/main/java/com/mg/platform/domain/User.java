@@ -12,11 +12,20 @@ import java.time.LocalDateTime;
 @Table(name = "users")
 @Getter
 @Setter
-@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
+@JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "merchant"})
 public class User extends BaseEntity {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "merchant_id")
     private Merchant merchant;
+
+    /** 列表/详情 JSON 回显；不序列化嵌套 merchant，避免懒加载形态不一致 */
+    public Long getMerchantId() {
+        return merchant == null ? null : merchant.getId();
+    }
+
+    public String getMerchantName() {
+        return merchant == null ? null : merchant.getName();
+    }
 
     @Column(nullable = false, unique = true, length = 128)
     private String email;

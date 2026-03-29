@@ -1,8 +1,6 @@
 package com.mg.platform.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.mg.platform.domain.Template;
 import com.mg.platform.domain.TemplateBuild;
@@ -14,6 +12,9 @@ import com.mg.platform.repo.TemplateDraftAssetRepository;
 import com.mg.platform.repo.TemplateDraftRepository;
 import com.mg.platform.repo.TemplateRepository;
 import com.mg.platform.repo.TemplateVersionRepository;
+import com.mg.platform.service.designer.type.DesignerManifestSupport;
+import com.mg.platform.service.designer.type.TemplateTypeRegistry;
+import com.mg.platform.service.designer.type.TemplateTypeRuntimeContext;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -39,6 +40,7 @@ import java.util.zip.ZipOutputStream;
 @Service
 @RequiredArgsConstructor
 public class TemplateDesignerService {
+
     private final TemplateDraftRepository draftRepository;
     private final TemplateDraftAssetRepository assetRepository;
     private final TemplateBuildRepository buildRepository;
@@ -47,6 +49,8 @@ public class TemplateDesignerService {
     private final AdminService adminService;
     private final RestTemplate restTemplate;
     private final TemplateDesignerExportService exportService;
+    private final TemplateTypeRoutingService templateTypeRoutingService;
+    private final TemplateTypeRegistry templateTypeRegistry;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -337,128 +341,22 @@ public class TemplateDesignerService {
 
     /**
      * 基于 draft.editor_state_json 生成运行时文件：manifest.json / rules.json / flow.json
+     * <p>通过 {@link TemplateTypeRegistry} 分发至各 {@link com.mg.platform.service.designer.type.TemplateTypeStrategy}。</p>
      */
     private void generateRuntimeFilesForDraft(TemplateDraft draft, Path tempDir, String versionSemver) throws IOException {
-        ObjectNode manifest = buildManifestNode(draft, versionSemver);
-
-        // assets 配置：规则和 flow 均放在 assets 路径下
-        ObjectNode assetsNode = manifest.putObject("assets");
-        assetsNode.put("basePath", "assets");
-        assetsNode.put("rules", "rules.json");
-        assetsNode.put("flow", "flow.json");
-
-        ObjectNode rules = objectMapper.createObjectNode();
-        ObjectNode flow = objectMapper.createObjectNode();
-        flow.put("version", 1);
-        flow.putArray("steps");
-
-        String designerType = draft.getTemplate().getDesignerType();
-
-        // 从 editor_state_json 提取 formState（如果存在）
-        JsonNode formStateNode = null;
-        if (draft.getEditorStateJson() != null) {
-            try {
-                JsonNode root = objectMapper.readTree(draft.getEditorStateJson());
-                formStateNode = root.get("formState");
-            } catch (Exception ignored) {
-            }
-        }
-
-        if ("ID_PHOTO_V1".equals(designerType)) {
-            // pipelineMode + segmentation 规则
-            rules.put("pipelineMode", "C_CUTOUT_COMPOSE");
-            ObjectNode segNode = rules.putObject("segmentation");
-            if (formStateNode != null && formStateNode.has("segmentation")) {
-                JsonNode seg = formStateNode.get("segmentation");
-                segNode.put("enabled", seg.has("enabled") && seg.get("enabled").asBoolean(true));
-                if (seg.has("prefer") && seg.get("prefer").isArray()) {
-                    ArrayNode preferNode = segNode.putArray("prefer");
-                    seg.get("prefer").forEach(p -> preferNode.add(p.asText()));
-                } else {
-                    ArrayNode preferNode = segNode.putArray("prefer");
-                    preferNode.add("removebg");
-                    preferNode.add("rembg");
-                }
-                segNode.put("timeoutMs", seg.has("timeoutMs") ? seg.get("timeoutMs").asInt(6000) : 6000);
-                segNode.put("featherPx", seg.has("featherPx") ? seg.get("featherPx").asInt(2) : 2);
-            } else {
-                segNode.put("enabled", true);
-                ArrayNode preferNode = segNode.putArray("prefer");
-                preferNode.add("removebg");
-                preferNode.add("rembg");
-                segNode.put("timeoutMs", 6000);
-                segNode.put("featherPx", 2);
-            }
-        } else if ("STYLE_PORTRAIT_V1".equals(designerType)) {
-            // B_IMG2IMG 模式 + ai.variants
-            rules.put("pipelineMode", "B_IMG2IMG");
-            ObjectNode aiNode = rules.putObject("ai");
-            aiNode.put("timeoutMs", 30000);
-            ArrayNode variantsNode = aiNode.putArray("variants");
-
-            if (formStateNode != null && formStateNode.has("ai") && formStateNode.get("ai").has("variants")) {
-                JsonNode variants = formStateNode.get("ai").get("variants");
-                if (variants.isArray()) {
-                    for (JsonNode v : variants) {
-                        ObjectNode vNode = variantsNode.addObject();
-                        vNode.put("name", v.has("name") ? v.get("name").asText() : "");
-                        vNode.put("prompt", v.has("prompt") ? v.get("prompt").asText() : "");
-
-                        // styleImages: 目前仅使用单个 styleImage 字段
-                        ArrayNode styleImagesNode = vNode.putArray("styleImages");
-                        if (v.has("styleImage")) {
-                            styleImagesNode.add(v.get("styleImage").asText());
-                        }
-
-                        ObjectNode paramsNode = vNode.putObject("parameters");
-                        JsonNode params = v.get("parameters");
-                        if (params != null && params.isObject()) {
-                            paramsNode.put("size", params.has("size") ? params.get("size").asText() : "1024x1024");
-                            paramsNode.put("watermark", params.has("watermark") ? params.get("watermark").asText() : "none");
-                            paramsNode.put("enable_interleave", params.has("enable_interleave") && params.get("enable_interleave").asBoolean(false));
-                            paramsNode.put("n", params.has("n") ? params.get("n").asInt(1) : 1);
-                        } else {
-                            paramsNode.put("size", "1024x1024");
-                            paramsNode.put("watermark", "none");
-                            paramsNode.put("enable_interleave", false);
-                            paramsNode.put("n", 1);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 写入文件
-        Files.createDirectories(tempDir);
-        Files.writeString(tempDir.resolve("manifest.json"), objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifest));
-        Files.writeString(tempDir.resolve("rules.json"), objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(rules));
-        Files.writeString(tempDir.resolve("flow.json"), objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(flow));
-    }
-
-    private ObjectNode buildManifestNode(TemplateDraft draft, String versionSemver) {
-        ObjectNode manifest = objectMapper.createObjectNode();
-        manifest.put("manifestVersion", 1);
-        manifest.put("templateCode", draft.getTemplate().getCode());
-        manifest.put("versionSemver", versionSemver);
-
-        // 默认 output
-        ObjectNode outputNode = manifest.putObject("output");
-        outputNode.put("width", 1024);
-        outputNode.put("height", 1024);
-        outputNode.put("format", "png");
-
-        // 默认 compose 结构
-        ObjectNode composeNode = manifest.putObject("compose");
-        composeNode.put("background", "bg.png");
-        composeNode.putArray("photos");
-        composeNode.putArray("stickers");
-
-        return manifest;
+        TemplateTypeRuntimeContext ctx = TemplateTypeRuntimeContext.builder()
+                .draft(draft)
+                .tempDir(tempDir)
+                .versionSemver(versionSemver)
+                .objectMapper(objectMapper)
+                .build();
+        String registryKey = templateTypeRoutingService.resolveRegistryKey(draft.getTemplate().getDesignerType());
+        templateTypeRegistry.resolve(registryKey).generateRuntimeFiles(ctx);
     }
 
     private String generateManifestJsonForVersion(TemplateDraft draft, String versionSemver) {
         try {
-            ObjectNode manifest = buildManifestNode(draft, versionSemver);
+            ObjectNode manifest = DesignerManifestSupport.buildRuntimeManifestNode(draft, versionSemver, objectMapper);
             return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifest);
         } catch (Exception e) {
             throw new RuntimeException("Failed to generate manifestJson for version: " + e.getMessage(), e);

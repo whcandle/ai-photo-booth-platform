@@ -4,9 +4,11 @@ import com.mg.platform.common.dto.ApiResponse;
 import com.mg.platform.common.dto.PageResponse;
 import com.mg.platform.domain.Activity;
 import com.mg.platform.domain.Device;
+import com.mg.platform.service.AdminPaymentsService;
 import com.mg.platform.service.MerchantService;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -16,6 +18,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class MerchantController {
     private final MerchantService merchantService;
+    private final AdminPaymentsService adminPaymentsService;
 
     /**
      * 分页查询活动列表
@@ -41,6 +44,8 @@ public class MerchantController {
             PageResponse<MerchantService.ActivityListItemDto> result = merchantService.getMerchantActivitiesPage(
                     merchantId, q, status, page, size, sort, direction);
             return ApiResponse.success(result);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -51,6 +56,8 @@ public class MerchantController {
         try {
             Activity activity = merchantService.getActivityById(activityId);
             return ApiResponse.success(activity);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -61,6 +68,8 @@ public class MerchantController {
         try {
             Activity activity = merchantService.createActivity(request.getMerchantId(), request);
             return ApiResponse.success(activity);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -75,6 +84,8 @@ public class MerchantController {
         try {
             merchantService.bindTemplatesToActivity(activityId, request.getTemplateIds());
             return ApiResponse.success("Templates bound successfully");
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -89,6 +100,8 @@ public class MerchantController {
         try {
             merchantService.bindTemplateVersionsToActivity(activityId, request.getTemplateVersionIds());
             return ApiResponse.success("Template versions bound successfully");
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -103,6 +116,8 @@ public class MerchantController {
         try {
             List<Long> ids = merchantService.getActivityTemplateVersionIds(activityId);
             return ApiResponse.success(ids);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -120,6 +135,8 @@ public class MerchantController {
             List<MerchantService.ActivityBoundTemplateVersionDto> result = 
                     merchantService.getActivityBoundTemplateVersions(activityId);
             return ApiResponse.success(result);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -133,6 +150,8 @@ public class MerchantController {
         try {
             merchantService.resetActivityTemplateBindings(activityId);
             return ApiResponse.success("Activity template bindings reset successfully");
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -146,6 +165,8 @@ public class MerchantController {
         try {
             merchantService.bindDevicesToActivity(activityId, request.getDeviceIds());
             return ApiResponse.success("Devices bound successfully");
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -156,6 +177,8 @@ public class MerchantController {
         try {
             List<Long> deviceIds = merchantService.getActivityDeviceIds(activityId);
             return ApiResponse.success(deviceIds);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -166,6 +189,8 @@ public class MerchantController {
         try {
             List<Device> devices = merchantService.getMerchantDevices(merchantId);
             return ApiResponse.success(devices);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -176,6 +201,8 @@ public class MerchantController {
         try {
             Device device = merchantService.createDevice(request.getMerchantId(), request);
             return ApiResponse.success(device);
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
@@ -186,6 +213,23 @@ public class MerchantController {
         try {
             List<MerchantService.TemplateVersionInfo> versions = merchantService.getAvailableTemplateVersions();
             return ApiResponse.success(versions);
+        } catch (AccessDeniedException e) {
+            throw e;
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    @GetMapping("/payments")
+    public ApiResponse<AdminPaymentsService.PagedPayments> getPayments(
+            @RequestParam(required = false) Long merchantId,
+            @RequestParam(required = false, defaultValue = "1") Integer pageNum,
+            @RequestParam(required = false, defaultValue = "10") Integer pageSize
+    ) {
+        try {
+            return ApiResponse.success(adminPaymentsService.listForMerchantReadonly(merchantId, pageNum, pageSize));
+        } catch (AccessDeniedException e) {
+            throw e;
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

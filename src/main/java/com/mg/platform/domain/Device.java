@@ -12,11 +12,20 @@ import java.time.LocalDateTime;
 @Table(name = "devices")
 @Getter
 @Setter
-@JsonIgnoreProperties({"hibernateLazyInitializer", "handler"})
+@JsonIgnoreProperties({"hibernateLazyInitializer", "handler", "merchant"})
 public class Device extends BaseEntity {
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "merchant_id", nullable = false)
+    // merchant_id can be NULL for admin-side unbind (see V16__devices_allow_unbind_merchant.sql)
+    @JoinColumn(name = "merchant_id", nullable = true)
     private Merchant merchant;
+
+    public Long getMerchantId() {
+        return merchant == null ? null : merchant.getId();
+    }
+
+    public String getMerchantName() {
+        return merchant == null ? null : merchant.getName();
+    }
 
     @Column(name = "device_code", nullable = false, length = 64)
     private String deviceCode;

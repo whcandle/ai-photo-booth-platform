@@ -94,7 +94,7 @@ class ResolveServiceTest {
 
         when(capabilityRepository.findByCapabilityAndStatusOrderByPriorityAsc("segmentation", "ACTIVE"))
                 .thenReturn(List.of(testCapability));
-        when(routingPolicyRepository.findByScopeAndMerchantIdAndCapability("GLOBAL", null, "segmentation"))
+        when(routingPolicyRepository.findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc("GLOBAL", null, "segmentation"))
                 .thenReturn(Optional.empty());
         when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(1L, "ACTIVE"))
                 .thenReturn(Optional.of(testApiKey));
@@ -127,7 +127,7 @@ class ResolveServiceTest {
 
         when(capabilityRepository.findByCapabilityAndStatusOrderByPriorityAsc("segmentation", "ACTIVE"))
                 .thenReturn(List.of(testCapability));
-        when(routingPolicyRepository.findByScopeAndMerchantIdAndCapability("GLOBAL", null, "segmentation"))
+        when(routingPolicyRepository.findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc("GLOBAL", null, "segmentation"))
                 .thenReturn(Optional.empty());
         when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(1L, "ACTIVE"))
                 .thenReturn(Optional.empty());
@@ -180,7 +180,7 @@ class ResolveServiceTest {
 
         when(capabilityRepository.findByCapabilityAndStatusOrderByPriorityAsc("segmentation", "ACTIVE"))
                 .thenReturn(List.of(testCapability));
-        when(routingPolicyRepository.findByScopeAndMerchantIdAndCapability("GLOBAL", null, "segmentation"))
+        when(routingPolicyRepository.findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc("GLOBAL", null, "segmentation"))
                 .thenReturn(Optional.of(globalPolicy));
         when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(1L, "ACTIVE"))
                 .thenReturn(Optional.of(testApiKey));
@@ -262,7 +262,7 @@ class ResolveServiceTest {
                 .thenReturn(List.of(testCapability));
         when(merchantRepository.findByCode("TEST001"))
                 .thenReturn(Optional.of(merchant));
-        when(routingPolicyRepository.findByScopeAndMerchantIdAndCapability("MERCHANT", 1L, "segmentation"))
+        when(routingPolicyRepository.findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc("MERCHANT", 1L, "segmentation"))
                 .thenReturn(Optional.of(merchantPolicy));
         when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(1L, "ACTIVE"))
                 .thenReturn(Optional.of(testApiKey));
@@ -288,7 +288,7 @@ class ResolveServiceTest {
 
         when(capabilityRepository.findByCapabilityAndStatusOrderByPriorityAsc("segmentation", "ACTIVE"))
                 .thenReturn(List.of(testCapability));
-        when(routingPolicyRepository.findByScopeAndMerchantIdAndCapability("GLOBAL", null, "segmentation"))
+        when(routingPolicyRepository.findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc("GLOBAL", null, "segmentation"))
                 .thenReturn(Optional.empty());
         when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(1L, "ACTIVE"))
                 .thenReturn(Optional.of(testApiKey));
