@@ -17,6 +17,8 @@ import com.mg.platform.repo.TemplateRepository;
 import com.mg.platform.repo.TemplateTypeRepository;
 import com.mg.platform.repo.TemplateVersionRepository;
 import com.mg.platform.security.MerchantApiAuthorizationHelper;
+import com.mg.platform.storage.ObjectStorageService;
+import com.mg.platform.testsupport.TemplatePackageZipFixture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -25,6 +27,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -32,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
@@ -48,6 +52,7 @@ class TemplateChainCompatibilityTest {
     @Mock private MerchantApiAuthorizationHelper merchantApiAuthorizationHelper;
     @Mock private JwtUtil jwtUtil;
     @Mock private TemplateTypeRepository templateTypeRepository;
+    @Mock private ObjectStorageService objectStorageService;
 
     private AdminService adminService;
     @InjectMocks private MerchantService merchantService;
@@ -56,13 +61,40 @@ class TemplateChainCompatibilityTest {
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(deviceService, "jwtExpiration", 3600000L);
+        ReflectionTestUtils.setField(deviceService, "templateSignExpireMinutes", 10);
         TemplateTypeRoutingService routing = new TemplateTypeRoutingService(templateTypeRepository);
         adminService = new AdminService(
                 templateRepository,
                 templateVersionRepository,
                 activityTemplateRepository,
-                routing
+                routing,
+                templateTypeRepository,
+                objectStorageService
         );
+        ReflectionTestUtils.setField(adminService, "adminPackageUrlSignExpireMinutes", 10080);
+
+        lenient()
+                .when(objectStorageService.getObject(anyString()))
+                .thenAnswer(
+                        inv -> {
+                            String k = inv.getArgument(0);
+                            String code;
+                            if (k.contains("tpl_chain_new")) {
+                                code = "tpl_chain_new";
+                            } else if (k.contains("tpl_chain_style")) {
+                                code = "tpl_chain_style";
+                            } else if (k.contains("tpl_chain")) {
+                                code = "tpl_chain";
+                            } else {
+                                code = "template-001";
+                            }
+                            return TemplatePackageZipFixture.minimalValidZip(code, "1.0.0");
+                        });
+
+        lenient()
+                .when(objectStorageService.signGetUrl(anyString(), any(Duration.class)))
+                .thenAnswer(inv -> "https://signed.test/" + inv.getArgument(0));
+
         List<String> allowed = List.of(
                 "GENERIC_V1",
                 "ID_PHOTO_V1",
@@ -124,7 +156,7 @@ class TemplateChainCompatibilityTest {
         createVersionRequest.setVersion("1.0.0");
         createVersionRequest.setPackageUrl("https://example.com/templates/tpl_chain/1.0.0/package.zip");
         createVersionRequest.setPackageObjectKey("templates/tpl_chain/1.0.0/package.zip");
-        createVersionRequest.setChecksum("sha");
+        createVersionRequest.setChecksum(null);
         createVersionRequest.setManifestJson("{\"manifestVersion\":1}");
 
         when(templateRepository.findByIdNotDeleted(createdTemplate.getId())).thenReturn(Optional.of(createdTemplate));
@@ -160,7 +192,7 @@ class TemplateChainCompatibilityTest {
         when(assignmentRepository.findByDeviceIdAndStatus(device.getId(), "ACTIVE")).thenReturn(List.of(assignment));
         when(activityTemplateRepository.findByActivityId(activity.getId())).thenReturn(List.of(at));
 
-        // 回归：designerType 仅为模板元数据，不参与设备侧 packageUrl / packageObjectKey 计算
+        // 回归：designerType 仅为模板元数据；有 package_url 时 downloadUrl 保持老版本持久 URL 可访问
         List<DeviceService.TemplateInfo> templates = deviceService.getActivityTemplates(device.getId(), activity.getId());
         assertFalse(templates.isEmpty());
         DeviceService.TemplateInfo info = templates.get(0);
@@ -210,7 +242,7 @@ class TemplateChainCompatibilityTest {
         createVersionRequest.setVersion("1.0.0");
         createVersionRequest.setPackageUrl("https://example.com/templates/tpl_chain_new/1.0.0/package.zip");
         createVersionRequest.setPackageObjectKey("templates/tpl_chain_new/1.0.0/package.zip");
-        createVersionRequest.setChecksum("sha");
+        createVersionRequest.setChecksum(null);
         createVersionRequest.setManifestJson("{\"manifestVersion\":1}");
 
         when(templateRepository.findByIdNotDeleted(createdTemplate.getId())).thenReturn(Optional.of(createdTemplate));
@@ -295,7 +327,7 @@ class TemplateChainCompatibilityTest {
         createVersionRequest.setVersion("1.0.0");
         createVersionRequest.setPackageUrl("https://example.com/templates/tpl_chain_style/1.0.0/package.zip");
         createVersionRequest.setPackageObjectKey("templates/tpl_chain_style/1.0.0/package.zip");
-        createVersionRequest.setChecksum("sha");
+        createVersionRequest.setChecksum(null);
         createVersionRequest.setManifestJson("{\"manifestVersion\":1}");
 
         when(templateRepository.findByIdNotDeleted(createdTemplate.getId())).thenReturn(Optional.of(createdTemplate));

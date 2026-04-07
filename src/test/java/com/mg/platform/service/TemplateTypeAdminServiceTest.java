@@ -2,6 +2,7 @@ package com.mg.platform.service;
 
 import com.mg.platform.domain.TemplateType;
 import com.mg.platform.repo.TemplateTypeRepository;
+import com.mg.platform.service.designer.type.TemplateTypeRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -12,9 +13,11 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -23,6 +26,9 @@ class TemplateTypeAdminServiceTest {
     @Mock
     private TemplateTypeRepository templateTypeRepository;
 
+    @Mock
+    private TemplateTypeRegistry templateTypeRegistry;
+
     @InjectMocks
     private TemplateTypeAdminService adminService;
 
@@ -30,6 +36,9 @@ class TemplateTypeAdminServiceTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(templateTypeRegistry.registeredKeys())
+                .thenReturn(Set.of("STYLE_PORTRAIT_V1", "ID_PHOTO_V1"));
+
         existing = new TemplateType();
         existing.setId(10L);
         existing.setCode("EXISTING");

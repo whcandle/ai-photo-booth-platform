@@ -2,6 +2,11 @@ spring:
   application:
     name: ai-photo-booth-platform
 
+  servlet:
+    multipart:
+      max-file-size: 128MB
+      max-request-size: 128MB
+
   datasource:
     url: jdbc:mysql://111.228.15.183:13306/ai-photo?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root
@@ -11,6 +16,13 @@ spring:
       maximum-pool-size: 10
       minimum-idle: 5
       connection-timeout: 30000
+      # 连接在池中的最大存活时间（毫秒），须比 MySQL wait_timeout 短一截，避免用到已被服务端关闭的连接。
+      # 默认 580000 ≈ 9m40s，适用于 wait_timeout >= 600s；若库更小（如 60s），请改小或设环境变量 HIKARI_MAX_LIFETIME_MS。
+      max-lifetime: ${HIKARI_MAX_LIFETIME_MS:580000}
+      # 空闲连接超过该时间（毫秒）可被回收，须小于 max-lifetime。
+      idle-timeout: ${HIKARI_IDLE_TIMEOUT_MS:240000}
+      # 周期性探活（毫秒），缓解 NAT/防火墙掐空闲 TCP；须小于 max-lifetime（HikariCP 4+）。
+      keepalive-time: ${HIKARI_KEEPALIVE_TIME_MS:120000}
 
   jpa:
     hibernate:
@@ -54,12 +66,43 @@ designer:
   pipeline:
     url: http://localhost:9002
 
+# object-storage: none（默认，不连 OSS）| oss（启用 OssObjectStorageService，需配置 oss.* / 环境变量）
+object-storage:
+  type: ${OBJECT_STORAGE_TYPE:none}
+
 # OSS — set OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET in env for real uploads; do not commit keys.
 oss:
   endpoint: ${OSS_ENDPOINT:oss-cn-beijing.aliyuncs.com}
   bucket-name: ${OSS_BUCKET_NAME:temp-photo-2026}
   access-key-id: ${OSS_ACCESS_KEY_ID:}
   access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+  # 管理端上传 ZIP 时写入 OSS 的 key 前缀：{prefix}/{templateCode}/{version}/package.zip
+  template-package-key-prefix: ${OSS_TEMPLATE_PACKAGE_KEY_PREFIX:templates}
+  # 模板设计器「仅预览」上传的临时 ZIP：{prefix}/draft_{id}/{uuid}.zip（不入库，仅给 pipeline 短链下载）
+  designer-preview-key-prefix: ${OSS_DESIGNER_PREVIEW_KEY_PREFIX:designer/previews}
   sign-expire-minutes:
     template: ${OSS_SIGN_EXPIRE_TEMPLATE:10}
     file: ${OSS_SIGN_EXPIRE_FILE:1440}
+    # 管理端创建版本时若未传 package_url、仅从 OSS key 拉包，写入 DB 的预签名 URL 有效期（分钟，默认 7 天）
+    admin-package-url: ${OSS_SIGN_EXPIRE_ADMIN_PACKAGE_URL:10080}
+    # 设计器预览 pipeline 用的 GET 预签名（分钟）
+    designer-preview: ${OSS_SIGN_EXPIRE_DESIGNER_PREVIEW:60}
+
+# MERCHANT 路由策略灰度 / 回退（ResolveService：仅当 request.prefer 为空时生效）
+# 灰度验证通过后全量上线步骤见：docs/operations/grayscale-to-full-rollout.md
+platform:
+  routing:
+    merchant-policy:
+      # true：全量关闭 DB 中 MERCHANT scope 策略，仅 GLOBAL + DB priority
+      rollback-all: false
+      # 按能力关闭商户策略，例如：img2img
+      rollback-capabilities: []
+      # 按商户 code 关闭商户策略
+      rollback-merchant-codes: []
+      grayscale:
+        # off | allowlist | percentage
+        mode: off
+        merchant-codes: []
+        device-codes: []
+        # percentage 模式：0–100，稳定哈希 merchantCode|deviceCode
+        percentage: 0

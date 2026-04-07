@@ -9,6 +9,7 @@ import com.mg.platform.repo.TemplateDraftAssetRepository;
 import com.mg.platform.repo.TemplateDraftRepository;
 import com.mg.platform.repo.TemplateRepository;
 import com.mg.platform.repo.TemplateVersionRepository;
+import com.mg.platform.storage.ObjectStorageService;
 import com.mg.platform.service.designer.type.IdPhotoTemplateTypeStrategy;
 import com.mg.platform.service.designer.type.StylePortraitTemplateTypeStrategy;
 import com.mg.platform.service.designer.type.TemplateTypeRegistry;
@@ -46,6 +47,8 @@ class TemplateDesignerServiceTest {
     private TemplateVersionRepository versionRepository;
     @Mock
     private AdminService adminService;
+    @Mock
+    private ObjectStorageService objectStorageService;
     @Mock
     private RestTemplate restTemplate;
 
@@ -96,6 +99,7 @@ class TemplateDesignerServiceTest {
                 templateRepository,
                 versionRepository,
                 adminService,
+                objectStorageService,
                 restTemplate,
                 exportService,
                 routing,

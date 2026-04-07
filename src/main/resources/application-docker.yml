@@ -2,6 +2,11 @@ spring:
   application:
     name: ai-photo-booth-platform
 
+  servlet:
+    multipart:
+      max-file-size: 128MB
+      max-request-size: 128MB
+
   datasource:
     url: jdbc:mysql://${DB_HOST:mysql}:${DB_PORT:3306}/${DB_NAME:ai_photo_booth}?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: ${DB_USERNAME:root}
@@ -11,6 +16,9 @@ spring:
       maximum-pool-size: 10
       minimum-idle: 5
       connection-timeout: 30000
+      max-lifetime: ${HIKARI_MAX_LIFETIME_MS:580000}
+      idle-timeout: ${HIKARI_IDLE_TIMEOUT_MS:240000}
+      keepalive-time: ${HIKARI_KEEPALIVE_TIME_MS:120000}
 
   jpa:
     hibernate:
@@ -54,13 +62,30 @@ designer:
   pipeline:
     url: http://${PIPELINE_HOST:pipeline}:${PIPELINE_PORT:9002}
 
+# object-storage: none | oss（Docker 生产一般设为 oss 并注入 AK）
+object-storage:
+  type: ${OBJECT_STORAGE_TYPE:none}
+
 # OSS配置
 oss:
   endpoint: ${OSS_ENDPOINT:oss-cn-beijing.aliyuncs.com}
   bucket-name: ${OSS_BUCKET_NAME:temp-photo-2026}
   access-key-id: ${OSS_ACCESS_KEY_ID:}
   access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+  template-package-key-prefix: ${OSS_TEMPLATE_PACKAGE_KEY_PREFIX:templates}
+  designer-preview-key-prefix: ${OSS_DESIGNER_PREVIEW_KEY_PREFIX:designer/previews}
   # 签名URL过期时间（分钟）
   sign-expire-minutes:
     template: ${OSS_SIGN_EXPIRE_TEMPLATE:10}    # 模板包下载URL有效期10分钟
     file: ${OSS_SIGN_EXPIRE_FILE:1440}      # 成品图片URL有效期24小时（1440分钟）
+    admin-package-url: ${OSS_SIGN_EXPIRE_ADMIN_PACKAGE_URL:10080}
+    designer-preview: ${OSS_SIGN_EXPIRE_DESIGNER_PREVIEW:60}
+
+# 热切换建议：rollback-all / grayscale.mode / grayscale.percentage 可用环境变量覆盖；列表类配置用挂载 yaml 或 Nacos 等
+platform:
+  routing:
+    merchant-policy:
+      rollback-all: ${PLATFORM_ROUTING_ROLLBACK_ALL:false}
+      grayscale:
+        mode: ${PLATFORM_ROUTING_GRAYSCALE_MODE:off}
+        percentage: ${PLATFORM_ROUTING_GRAYSCALE_PERCENTAGE:0}

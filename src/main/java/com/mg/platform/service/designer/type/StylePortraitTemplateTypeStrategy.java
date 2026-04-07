@@ -30,7 +30,8 @@ public class StylePortraitTemplateTypeStrategy implements TemplateTypeStrategy {
     @Override
     public void generateRuntimeFiles(TemplateTypeRuntimeContext ctx) throws IOException {
         ObjectMapper objectMapper = ctx.getObjectMapper();
-        ObjectNode manifest = DesignerManifestSupport.buildRuntimeManifestNode(ctx.getDraft(), ctx.getVersionSemver(), objectMapper);
+        ObjectNode manifest =
+                DesignerManifestSupport.buildRuntimeManifestNode(ctx.getDraft(), ctx.getVersionSemver(), objectMapper, null);
 
         ObjectNode assetsNode = manifest.putObject("assets");
         assetsNode.put("basePath", "assets");
@@ -103,7 +104,11 @@ public class StylePortraitTemplateTypeStrategy implements TemplateTypeStrategy {
         Map<String, byte[]> overrides = new HashMap<>();
         List<String> deletePrefixes = new ArrayList<>();
 
-        ObjectNode manifest = DesignerManifestSupport.buildExportManifestNode(ctx.getTemplateCode(), ctx.getVersionSemver(), objectMapper);
+        JsonNode baselineManifest =
+                DesignerManifestSupport.readManifestJsonFromZip(ctx.getBaseZipBytes(), objectMapper);
+        ObjectNode manifest =
+                DesignerManifestSupport.buildExportManifestNode(
+                        ctx.getTemplateCode(), ctx.getVersionSemver(), objectMapper, baselineManifest);
         overrides.put("manifest.json", objectMapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest));
 
         ObjectNode rules = objectMapper.createObjectNode();
@@ -140,10 +145,14 @@ public class StylePortraitTemplateTypeStrategy implements TemplateTypeStrategy {
                             }
                             String ext = "png";
                             byte[] bytes = ctx.getDraftAssetsResolver().resolve(ref);
-                            String targetPath = String.format("assets/styles/variant%d_%d.%s",
+                            // ZIP entry 仍在 assets/styles/；rules.styleImages 须相对 manifest.assets.basePath（默认 assets），
+                            // 供 image-pipeline img2img：assets_dir / style_rel_path，避免 assets/assets/styles/...
+                            String zipEntryPath = String.format("assets/styles/variant%d_%d.%s",
                                     variantIndex + 1, imgIndex + 1, ext);
-                            styleImagesNode.add(targetPath);
-                            overrides.put(targetPath, bytes);
+                            String styleRelToBasePath = String.format("styles/variant%d_%d.%s",
+                                    variantIndex + 1, imgIndex + 1, ext);
+                            styleImagesNode.add(styleRelToBasePath);
+                            overrides.put(zipEntryPath, bytes);
                             imgIndex++;
                         }
                     }

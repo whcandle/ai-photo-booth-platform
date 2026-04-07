@@ -4,6 +4,7 @@ import com.mg.platform.common.dto.AiResolveRequest;
 import com.mg.platform.common.dto.AiResolveResponse;
 import com.mg.platform.common.exception.NoActiveApiKeyException;
 import com.mg.platform.common.util.CryptoUtil;
+import com.mg.platform.config.RoutingMerchantPolicyProperties;
 import com.mg.platform.domain.ModelProvider;
 import com.mg.platform.domain.ProviderApiKey;
 import com.mg.platform.domain.ProviderCapability;
@@ -16,7 +17,6 @@ import com.mg.platform.repo.ProviderCapabilityRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -47,7 +47,8 @@ class ResolveServiceTest {
     @Mock
     private CryptoUtil cryptoUtil;
 
-    @InjectMocks
+    private final RoutingMerchantPolicyProperties routingMerchantPolicyProperties = new RoutingMerchantPolicyProperties();
+
     private ResolveService resolveService;
 
     private ModelProvider testProvider;
@@ -58,6 +59,19 @@ class ResolveServiceTest {
 
     @BeforeEach
     void setUp() {
+        routingMerchantPolicyProperties.setRollbackAll(false);
+        routingMerchantPolicyProperties.setRollbackCapabilities(new java.util.ArrayList<>());
+        routingMerchantPolicyProperties.setRollbackMerchantCodes(new java.util.ArrayList<>());
+        routingMerchantPolicyProperties.setGrayscale(new RoutingMerchantPolicyProperties.Grayscale());
+        resolveService = new ResolveService(
+                capabilityRepository,
+                routingPolicyRepository,
+                apiKeyRepository,
+                merchantRepository,
+                cryptoUtil,
+                routingMerchantPolicyProperties
+        );
+
         // 准备测试数据
         testProvider = new ModelProvider();
         testProvider.setId(1L);
@@ -302,5 +316,135 @@ class ResolveServiceTest {
         assertEquals(15000, response.getDirect().getTimeoutMs());
         assertNotNull(response.getDirect().getParams());
         assertEquals("high", response.getDirect().getParams().get("quality"));
+    }
+
+    @Test
+    void testResolve_RollbackCapability_SkipsMerchantPolicy() {
+        routingMerchantPolicyProperties.setRollbackCapabilities(List.of("segmentation"));
+
+        ModelProvider volcProvider = new ModelProvider();
+        volcProvider.setId(2L);
+        volcProvider.setCode("volc");
+        volcProvider.setName("Volc");
+        volcProvider.setStatus("ACTIVE");
+
+        ProviderCapability volcCapability = new ProviderCapability();
+        volcCapability.setId(2L);
+        volcCapability.setProvider(volcProvider);
+        volcCapability.setCapability("segmentation");
+        volcCapability.setEndpoint("https://api.volc.com/v1/segmentation");
+        volcCapability.setStatus("ACTIVE");
+        volcCapability.setPriority(200);
+        volcCapability.setDefaultTimeoutMs(10000);
+
+        AiResolveRequest request = new AiResolveRequest();
+        request.setCapability("segmentation");
+        request.setMerchantCode("TEST001");
+
+        when(capabilityRepository.findByCapabilityAndStatusOrderByPriorityAsc("segmentation", "ACTIVE"))
+                .thenReturn(List.of(testCapability, volcCapability));
+        when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(1L, "ACTIVE"))
+                .thenReturn(Optional.of(testApiKey));
+        when(cryptoUtil.decrypt(encryptedApiKey)).thenReturn(decryptedApiKey);
+
+        AiResolveResponse response = resolveService.resolve(request);
+
+        assertEquals("test_provider", response.getDirect().getProviderCode());
+        verify(routingPolicyRepository, never())
+                .findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc(eq("MERCHANT"), any(), any());
+        verify(merchantRepository, never()).findByCode(any());
+    }
+
+    @Test
+    void testResolve_GrayscaleAllowlist_NotListed_SkipsMerchantPolicy() {
+        RoutingMerchantPolicyProperties.Grayscale g = new RoutingMerchantPolicyProperties.Grayscale();
+        g.setMode("allowlist");
+        g.setMerchantCodes(List.of("OTHER_MERCHANT"));
+        routingMerchantPolicyProperties.setGrayscale(g);
+
+        ModelProvider volcProvider = new ModelProvider();
+        volcProvider.setId(2L);
+        volcProvider.setCode("volc");
+        volcProvider.setName("Volc");
+        volcProvider.setStatus("ACTIVE");
+
+        ProviderCapability volcCapability = new ProviderCapability();
+        volcCapability.setId(2L);
+        volcCapability.setProvider(volcProvider);
+        volcCapability.setCapability("segmentation");
+        volcCapability.setEndpoint("https://api.volc.com/v1/segmentation");
+        volcCapability.setStatus("ACTIVE");
+        volcCapability.setPriority(200);
+        volcCapability.setDefaultTimeoutMs(10000);
+
+        AiResolveRequest request = new AiResolveRequest();
+        request.setCapability("segmentation");
+        request.setMerchantCode("TEST001");
+
+        when(capabilityRepository.findByCapabilityAndStatusOrderByPriorityAsc("segmentation", "ACTIVE"))
+                .thenReturn(List.of(testCapability, volcCapability));
+        when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(1L, "ACTIVE"))
+                .thenReturn(Optional.of(testApiKey));
+        when(cryptoUtil.decrypt(encryptedApiKey)).thenReturn(decryptedApiKey);
+
+        AiResolveResponse response = resolveService.resolve(request);
+
+        assertEquals("test_provider", response.getDirect().getProviderCode());
+        verify(routingPolicyRepository, never())
+                .findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc(eq("MERCHANT"), any(), any());
+        verify(merchantRepository, never()).findByCode(any());
+    }
+
+    @Test
+    void testResolve_GrayscaleDeviceAllowlist_AppliesMerchantPolicy() {
+        RoutingMerchantPolicyProperties.Grayscale g = new RoutingMerchantPolicyProperties.Grayscale();
+        g.setMode("allowlist");
+        g.setMerchantCodes(List.of());
+        g.setDeviceCodes(List.of("KIOSK_01"));
+        routingMerchantPolicyProperties.setGrayscale(g);
+
+        ModelProvider volcProvider = new ModelProvider();
+        volcProvider.setId(2L);
+        volcProvider.setCode("volc");
+        volcProvider.setName("Volc");
+        volcProvider.setStatus("ACTIVE");
+
+        ProviderCapability volcCapability = new ProviderCapability();
+        volcCapability.setId(2L);
+        volcCapability.setProvider(volcProvider);
+        volcCapability.setCapability("segmentation");
+        volcCapability.setEndpoint("https://api.volc.com/v1/segmentation");
+        volcCapability.setStatus("ACTIVE");
+        volcCapability.setPriority(200);
+        volcCapability.setDefaultTimeoutMs(10000);
+
+        Merchant merchant = new Merchant();
+        merchant.setId(1L);
+        merchant.setCode("TEST001");
+
+        CapabilityRoutingPolicy merchantPolicy = new CapabilityRoutingPolicy();
+        merchantPolicy.setScope("MERCHANT");
+        merchantPolicy.setMerchant(merchant);
+        merchantPolicy.setCapability("segmentation");
+        merchantPolicy.setStatus("ACTIVE");
+        merchantPolicy.setPreferProvidersJson("[\"volc\"]");
+
+        AiResolveRequest request = new AiResolveRequest();
+        request.setCapability("segmentation");
+        request.setMerchantCode("TEST001");
+        request.setDeviceCode("KIOSK_01");
+
+        when(capabilityRepository.findByCapabilityAndStatusOrderByPriorityAsc("segmentation", "ACTIVE"))
+                .thenReturn(List.of(testCapability, volcCapability));
+        when(merchantRepository.findByCode("TEST001")).thenReturn(Optional.of(merchant));
+        when(routingPolicyRepository.findFirstByScopeAndMerchantIdAndCapabilityOrderByCreatedAtDesc("MERCHANT", 1L, "segmentation"))
+                .thenReturn(Optional.of(merchantPolicy));
+        when(apiKeyRepository.findFirstByProviderIdAndStatusOrderByCreatedAtDesc(2L, "ACTIVE"))
+                .thenReturn(Optional.of(testApiKey));
+        when(cryptoUtil.decrypt(encryptedApiKey)).thenReturn(decryptedApiKey);
+
+        AiResolveResponse response = resolveService.resolve(request);
+
+        assertEquals("volc", response.getDirect().getProviderCode());
     }
 }

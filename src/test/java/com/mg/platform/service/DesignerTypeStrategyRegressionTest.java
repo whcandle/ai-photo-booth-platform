@@ -71,6 +71,7 @@ class DesignerTypeStrategyRegressionTest {
                 mock(com.mg.platform.repo.TemplateRepository.class),
                 mock(com.mg.platform.repo.TemplateVersionRepository.class),
                 mock(AdminService.class),
+                mock(com.mg.platform.storage.ObjectStorageService.class),
                 mock(org.springframework.web.client.RestTemplate.class),
                 export,
                 routing,

@@ -6,6 +6,7 @@ import com.mg.platform.common.dto.AiResolveRequest;
 import com.mg.platform.common.dto.AiResolveResponse;
 import com.mg.platform.common.exception.NoActiveApiKeyException;
 import com.mg.platform.common.util.CryptoUtil;
+import com.mg.platform.config.RoutingMerchantPolicyProperties;
 import com.mg.platform.domain.CapabilityRoutingPolicy;
 import com.mg.platform.domain.ModelProvider;
 import com.mg.platform.domain.ProviderApiKey;
@@ -22,21 +23,46 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class ResolveService {
+    private static final String SOURCE_REQUEST = "request";
+    private static final String SOURCE_MERCHANT = "merchant";
+    private static final String SOURCE_GLOBAL = "global";
+    private static final String SOURCE_PRIORITY = "priority";
+    private static final String GRAYSCALE_SKIP = "grayscale_skip";
+    private static final String ROLLBACK_SKIP = "rollback_skip";
+    private static final String EVENT_INVALID_PREFER = "INVALID_PREFER_PROVIDER";
+
     private final ProviderCapabilityRepository capabilityRepository;
     private final CapabilityRoutingPolicyRepository routingPolicyRepository;
     private final ProviderApiKeyRepository apiKeyRepository;
     private final MerchantRepository merchantRepository;
     private final CryptoUtil cryptoUtil;
+    private final RoutingMerchantPolicyProperties routingMerchantPolicyProperties;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ConcurrentMap<String, AtomicLong> invalidPreferCounter = new ConcurrentHashMap<>();
 
     @Transactional(readOnly = true)
     public AiResolveResponse resolve(AiResolveRequest request) {
+        log.info(
+                "[resolve] input capability={}, templateCode={}, versionSemver={}, merchantCode={}, deviceCode={}, prefer={}, timeoutMs={}, maxCostTier={}",
+                request.getCapability(),
+                request.getTemplateCode(),
+                request.getVersionSemver(),
+                request.getMerchantCode(),
+                request.getDeviceCode(),
+                request.getPrefer(),
+                request.getConstraints() != null ? request.getConstraints().getTimeoutMs() : null,
+                request.getConstraints() != null ? request.getConstraints().getMaxCostTier() : null
+        );
+
         // 1. 根据 request.capability 查询 provider_capabilities(status='ACTIVE') 按 priority ASC
         List<ProviderCapability> capabilities = capabilityRepository
                 .findByCapabilityAndStatusOrderByPriorityAsc(request.getCapability(), "ACTIVE");
@@ -46,14 +72,11 @@ public class ResolveService {
         }
 
         // 2. 根据优先级获取 prefer：请求 prefer > merchant policy > global policy
-        List<String> finalPrefer = getPreferWithPriority(
-                request.getPrefer(),
-                request.getMerchantCode(),
-                request.getCapability()
-        );
+        PreferDecision preferDecision = getPreferWithPriority(request);
+        List<String> finalPrefer = preferDecision.prefer();
 
         // 3. 按 prefer 顺序筛选和排序 capabilities
-        List<ProviderCapability> sortedCapabilities = sortByPrefer(capabilities, finalPrefer);
+        List<ProviderCapability> sortedCapabilities = sortByPrefer(capabilities, finalPrefer, request);
 
         // 4. 如果 constraints.maxCostTier 有值，过滤超出成本的 provider
         if (request.getConstraints() != null && request.getConstraints().getMaxCostTier() != null) {
@@ -102,39 +125,166 @@ public class ResolveService {
 
         response.setDirect(direct);
 
+        log.info(
+                "[resolve] selected capability={}, providerCode={}, source={}, finalPrefer={}, candidateCount={}",
+                request.getCapability(),
+                providerCode,
+                preferDecision.source(),
+                finalPrefer,
+                sortedCapabilities.size()
+        );
+
         return response;
     }
 
     /**
-     * 根据优先级获取 prefer：请求 prefer > merchant policy > global policy
-     * @param requestPrefer 请求的 prefer
-     * @param merchantCode 商家代码
-     * @param capability 能力名称
-     * @return 最终的 prefer 列表
+     * 根据优先级获取 prefer：请求 prefer > merchant policy > global policy。
+     * MERCHANT 策略层受 {@link RoutingMerchantPolicyProperties} 灰度/回退控制。
      */
-    private List<String> getPreferWithPriority(List<String> requestPrefer, String merchantCode, String capability) {
-        // 优先级 1: 请求 prefer（最高优先级）
+    private PreferDecision getPreferWithPriority(AiResolveRequest request) {
+        List<String> requestPrefer = request.getPrefer();
+        String merchantCode = request.getMerchantCode();
+        String capability = request.getCapability();
+
         if (requestPrefer != null && !requestPrefer.isEmpty()) {
-            return requestPrefer;
+            return new PreferDecision(requestPrefer, SOURCE_REQUEST);
         }
 
-        // 优先级 2: Merchant policy
-        if (merchantCode != null && !merchantCode.trim().isEmpty()) {
+        boolean useMerchantLayer = shouldUseMerchantPolicyLayer(request);
+        if (merchantCode != null && !merchantCode.trim().isEmpty() && useMerchantLayer) {
             List<String> merchantPrefer = getMerchantPreferFromPolicy(merchantCode, capability);
             if (!merchantPrefer.isEmpty()) {
-                return merchantPrefer;
+                return new PreferDecision(merchantPrefer, SOURCE_MERCHANT);
             }
         }
 
-        // 优先级 3: Global policy
         List<String> globalPrefer = getGlobalPreferFromPolicy(capability);
         if (!globalPrefer.isEmpty()) {
-            return globalPrefer;
+            return new PreferDecision(globalPrefer, SOURCE_GLOBAL);
         }
 
-        // 无 prefer，返回空列表（将按 priority 排序）
-        return Collections.emptyList();
+        return new PreferDecision(Collections.emptyList(), SOURCE_PRIORITY);
     }
+
+    /**
+     * 是否允许读取 MERCHANT scope 路由策略（在 request.prefer 为空时）。
+     */
+    private boolean shouldUseMerchantPolicyLayer(AiResolveRequest request) {
+        String merchantCode = request.getMerchantCode();
+        String deviceCode = request.getDeviceCode();
+        String capability = request.getCapability();
+
+        RoutingMerchantPolicyProperties p = routingMerchantPolicyProperties;
+
+        if (p.isRollbackAll()) {
+            log.info(
+                    "[resolve] merchant policy layer skipped: reason={}, capability={}, merchantCode={}, deviceCode={}",
+                    ROLLBACK_SKIP, capability, merchantCode, deviceCode
+            );
+            return false;
+        }
+
+        if (capability != null && p.getRollbackCapabilities() != null) {
+            for (String c : p.getRollbackCapabilities()) {
+                if (c != null && c.equalsIgnoreCase(capability.trim())) {
+                    log.info(
+                            "[resolve] merchant policy layer skipped: reason={}, capability={}, merchantCode={}, deviceCode={}",
+                            ROLLBACK_SKIP, capability, merchantCode, deviceCode
+                    );
+                    return false;
+                }
+            }
+        }
+
+        if (merchantCode != null && !merchantCode.trim().isEmpty() && p.getRollbackMerchantCodes() != null) {
+            String mc = merchantCode.trim();
+            for (String code : p.getRollbackMerchantCodes()) {
+                if (code != null && code.trim().equals(mc)) {
+                    log.info(
+                            "[resolve] merchant policy layer skipped: reason={}, capability={}, merchantCode={}, deviceCode={}",
+                            ROLLBACK_SKIP, capability, merchantCode, deviceCode
+                    );
+                    return false;
+                }
+            }
+        }
+
+        RoutingMerchantPolicyProperties.Grayscale g = p.getGrayscale();
+        if (g == null) {
+            return true;
+        }
+
+        String mode = g.getMode() == null ? "off" : g.getMode().trim();
+        if (mode.isEmpty() || "off".equalsIgnoreCase(mode)) {
+            return true;
+        }
+
+        if (merchantCode == null || merchantCode.trim().isEmpty()) {
+            log.debug("[resolve] merchant policy grayscale: no merchantCode, skip MERCHANT layer");
+            return false;
+        }
+
+        String mcNorm = merchantCode.trim();
+        String devNorm = deviceCode == null ? "" : deviceCode.trim();
+
+        if ("allowlist".equalsIgnoreCase(mode)) {
+            boolean hitMerchant = false;
+            if (g.getMerchantCodes() != null) {
+                for (String c : g.getMerchantCodes()) {
+                    if (c != null && c.trim().equals(mcNorm)) {
+                        hitMerchant = true;
+                        break;
+                    }
+                }
+            }
+            boolean hitDevice = false;
+            if (!devNorm.isEmpty() && g.getDeviceCodes() != null) {
+                for (String d : g.getDeviceCodes()) {
+                    if (d != null && d.trim().equals(devNorm)) {
+                        hitDevice = true;
+                        break;
+                    }
+                }
+            }
+            boolean allow = hitMerchant || hitDevice;
+            if (!allow) {
+                log.info(
+                        "[resolve] merchant policy layer skipped: reason={}, capability={}, merchantCode={}, deviceCode={}",
+                        GRAYSCALE_SKIP, capability, merchantCode, deviceCode
+                );
+            }
+            return allow;
+        }
+
+        if ("percentage".equalsIgnoreCase(mode)) {
+            int pct = Math.max(0, Math.min(100, g.getPercentage()));
+            if (pct <= 0) {
+                log.info(
+                        "[resolve] merchant policy layer skipped: reason={}, capability={}, merchantCode={}, deviceCode={}, percentage={}",
+                        GRAYSCALE_SKIP, capability, merchantCode, deviceCode, pct
+                );
+                return false;
+            }
+            if (pct >= 100) {
+                return true;
+            }
+            String key = mcNorm + "|" + devNorm;
+            int bucket = Math.floorMod(key.hashCode(), 100);
+            boolean in = bucket < pct;
+            if (!in) {
+                log.info(
+                        "[resolve] merchant policy layer skipped: reason={}, capability={}, merchantCode={}, deviceCode={}, bucket={}, pct={}",
+                        GRAYSCALE_SKIP, capability, merchantCode, deviceCode, bucket, pct
+                );
+            }
+            return in;
+        }
+
+        log.warn("[resolve] unknown merchant-policy.grayscale.mode={}, treating as off", mode);
+        return true;
+    }
+
+    private record PreferDecision(List<String> prefer, String source) {}
 
     /**
      * 从 Merchant routing policy 获取 prefer
@@ -242,7 +392,7 @@ public class ResolveService {
      * 根据 prefer 列表对 capabilities 进行排序
      * prefer 中的 provider code 优先，然后按原有 priority 顺序
      */
-    private List<ProviderCapability> sortByPrefer(List<ProviderCapability> capabilities, List<String> prefer) {
+    private List<ProviderCapability> sortByPrefer(List<ProviderCapability> capabilities, List<String> prefer, AiResolveRequest request) {
         if (prefer == null || prefer.isEmpty()) {
             return capabilities;
         }
@@ -272,12 +422,32 @@ public class ResolveService {
 
         // 如果 prefer 中有不存在的 provider，记录警告
         if (!missingProviders.isEmpty()) {
-            log.warn("Some preferred providers not found in capabilities: {}", missingProviders);
+            long invalidCount = recordInvalidPrefer(request, missingProviders);
+            log.warn(
+                    "[resolve][{}] capability={}, templateCode={}, versionSemver={}, merchantCode={}, prefer={}, missingProviders={}, availableProviders={}, invalidCount={}",
+                    EVENT_INVALID_PREFER,
+                    request.getCapability(),
+                    request.getTemplateCode(),
+                    request.getVersionSemver(),
+                    request.getMerchantCode(),
+                    prefer,
+                    missingProviders,
+                    capabilityMap.keySet(),
+                    invalidCount
+            );
         }
 
         // 如果 prefer 中的 provider 都不存在，返回原始列表（按 priority）
         if (result.isEmpty()) {
-            log.warn("None of the preferred providers found, falling back to priority order");
+            log.warn(
+                    "[resolve][{}] fallback=priority capability={}, templateCode={}, versionSemver={}, merchantCode={}, prefer={}",
+                    EVENT_INVALID_PREFER,
+                    request.getCapability(),
+                    request.getTemplateCode(),
+                    request.getVersionSemver(),
+                    request.getMerchantCode(),
+                    prefer
+            );
             return capabilities;
         }
 
@@ -291,6 +461,17 @@ public class ResolveService {
         }
 
         return result;
+    }
+
+    private long recordInvalidPrefer(AiResolveRequest request, List<String> missingProviders) {
+        String key = String.join("|",
+                Optional.ofNullable(request.getCapability()).orElse(""),
+                Optional.ofNullable(request.getTemplateCode()).orElse(""),
+                Optional.ofNullable(request.getVersionSemver()).orElse(""),
+                Optional.ofNullable(request.getMerchantCode()).orElse(""),
+                String.join(",", missingProviders)
+        );
+        return invalidPreferCounter.computeIfAbsent(key, k -> new AtomicLong(0)).incrementAndGet();
     }
 
     /**

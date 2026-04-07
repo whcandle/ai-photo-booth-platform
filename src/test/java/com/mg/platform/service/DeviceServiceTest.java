@@ -3,6 +3,7 @@ package com.mg.platform.service;
 import com.mg.platform.domain.*;
 import com.mg.platform.repo.*;
 import com.mg.platform.common.util.JwtUtil;
+import com.mg.platform.storage.ObjectStorageService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -11,10 +12,13 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -41,6 +45,9 @@ class DeviceServiceTest {
     @Mock
     private JwtUtil jwtUtil;
 
+    @Mock
+    private ObjectStorageService objectStorageService;
+
     @InjectMocks
     private DeviceService deviceService;
 
@@ -56,6 +63,7 @@ class DeviceServiceTest {
     void setUp() {
         // 设置 jwtExpiration
         ReflectionTestUtils.setField(deviceService, "jwtExpiration", 3600000L);
+        ReflectionTestUtils.setField(deviceService, "templateSignExpireMinutes", 10);
 
         // 创建测试数据
         testMerchant = new Merchant();
@@ -137,6 +145,7 @@ class DeviceServiceTest {
         assertEquals(testTemplateVersion.getPackageUrl(), templateInfo.getDownloadUrl());
         assertEquals(testTemplateVersion.getPackageObjectKey(), templateInfo.getPackageObjectKey());
         assertEquals("templates/template-001/1.0.0/package.zip", templateInfo.getPackageObjectKey());
+        verify(objectStorageService, never()).signGetUrl(any(), any());
     }
 
     @Test
@@ -173,6 +182,8 @@ class DeviceServiceTest {
         assertEquals(testActivityTemplate.getIsEnabled(), templateInfo.getEnabled());
         assertNotNull(templateInfo.getUpdatedAt());
 
+        verify(objectStorageService, never()).signGetUrl(any(), any());
+
         // 验证 repository 方法被调用
         verify(deviceRepository, times(1)).existsById(deviceId);
         verify(assignmentRepository, times(1)).findByDeviceIdAndStatus(deviceId, "ACTIVE");
@@ -201,9 +212,35 @@ class DeviceServiceTest {
         assertEquals(1, result.size());
 
         DeviceService.TemplateInfo templateInfo = result.get(0);
-        assertEquals("package.zip", templateInfo.getPackageObjectKey()); // 兼容逻辑：从 downloadUrl 派生 key
-        assertNotNull(templateInfo.getDownloadUrl()); // 其他字段仍然存在
+        assertEquals("package.zip", templateInfo.getPackageObjectKey()); // 兼容逻辑：从 package_url 派生 key
+        assertEquals(testTemplateVersion.getPackageUrl(), templateInfo.getDownloadUrl()); // 无 object key 字段时用持久化 URL
         assertNotNull(templateInfo.getChecksumSha256());
+        verify(objectStorageService, never()).signGetUrl(any(), any());
+    }
+
+    @Test
+    void testGetActivityTemplates_BlankPackageUrl_UsesSignedDownloadUrl() {
+        testTemplateVersion.setPackageUrl("   ");
+        testTemplateVersion.setPackageObjectKey("templates/template-001/1.0.0/package.zip");
+
+        when(objectStorageService.signGetUrl(
+                        eq("templates/template-001/1.0.0/package.zip"), eq(Duration.ofMinutes(10))))
+                .thenReturn("https://signed.example/presigned");
+
+        Long deviceId = 1L;
+        Long activityId = 1L;
+        when(deviceRepository.existsById(deviceId)).thenReturn(true);
+        when(assignmentRepository.findByDeviceIdAndStatus(deviceId, "ACTIVE"))
+                .thenReturn(List.of(testAssignment));
+        when(activityTemplateRepository.findByActivityId(activityId))
+                .thenReturn(List.of(testActivityTemplate));
+
+        List<DeviceService.TemplateInfo> result = deviceService.getActivityTemplates(deviceId, activityId);
+
+        assertEquals(1, result.size());
+        assertEquals("https://signed.example/presigned", result.get(0).getDownloadUrl());
+        verify(objectStorageService)
+                .signGetUrl(eq("templates/template-001/1.0.0/package.zip"), eq(Duration.ofMinutes(10)));
     }
 
     @Test
@@ -331,6 +368,8 @@ class DeviceServiceTest {
 
         // Then
         assertEquals("templates/template-001/1.0.0/package.zip", result.get(0).getPackageObjectKey());
+        assertEquals(testTemplateVersion.getPackageUrl(), result.get(0).getDownloadUrl());
+        verify(objectStorageService, never()).signGetUrl(any(), any());
     }
 
     @Test
@@ -352,5 +391,45 @@ class DeviceServiceTest {
 
         // Then
         assertEquals("templates/template-001/1.0.0/package.zip", result.get(0).getPackageObjectKey());
+        verify(objectStorageService, never()).signGetUrl(any(), any());
+    }
+
+    @Test
+    void testGetActivityTemplates_PackageObjectKey_UnusableUrl_FallsBackToPackageUrlForKey() {
+        testTemplateVersion.setPackageObjectKey("https://[invalid-host");
+        testTemplateVersion.setPackageUrl("https://oss.example.com/templates/tpl/1/pkg.zip");
+
+        Long deviceId = 1L;
+        Long activityId = 1L;
+        when(deviceRepository.existsById(deviceId)).thenReturn(true);
+        when(assignmentRepository.findByDeviceIdAndStatus(deviceId, "ACTIVE"))
+                .thenReturn(List.of(testAssignment));
+        when(activityTemplateRepository.findByActivityId(activityId))
+                .thenReturn(List.of(testActivityTemplate));
+
+        List<DeviceService.TemplateInfo> result = deviceService.getActivityTemplates(deviceId, activityId);
+
+        assertEquals("templates/tpl/1/pkg.zip", result.get(0).getPackageObjectKey());
+        assertEquals("https://oss.example.com/templates/tpl/1/pkg.zip", result.get(0).getDownloadUrl());
+        verify(objectStorageService, never()).signGetUrl(any(), any());
+    }
+
+    @Test
+    void testGetActivityTemplates_PackageObjectKey_UnusableUrl_NoFallback_NullKey() {
+        testTemplateVersion.setPackageObjectKey("https://[invalid-host");
+        testTemplateVersion.setPackageUrl(null);
+
+        Long deviceId = 1L;
+        Long activityId = 1L;
+        when(deviceRepository.existsById(deviceId)).thenReturn(true);
+        when(assignmentRepository.findByDeviceIdAndStatus(deviceId, "ACTIVE"))
+                .thenReturn(List.of(testAssignment));
+        when(activityTemplateRepository.findByActivityId(activityId))
+                .thenReturn(List.of(testActivityTemplate));
+
+        List<DeviceService.TemplateInfo> result = deviceService.getActivityTemplates(deviceId, activityId);
+
+        assertNull(result.get(0).getPackageObjectKey());
+        verify(objectStorageService, never()).signGetUrl(any(), any());
     }
 }

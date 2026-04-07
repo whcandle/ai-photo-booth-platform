@@ -1,0 +1,33 @@
+{
+  "rulesSchemaVersion": "1.0.0",
+  "pipelineMode": "CUSTOM_FLOW",
+  "steps": [
+    {
+      "stepId": "segmentation-1",
+      "capability": "segmentation",
+      "prefer": [
+        "removebg",
+        "rembg"
+      ],
+      "timeoutMs": 30000,
+      "hintParams": {}
+    },
+    {
+      "stepId": "replace-clothes-1",
+      "capability": "replaceClothes",
+      "prefer": [
+        "aliyun-tryon",
+        "runway"
+      ],
+      "timeoutMs": 30000,
+      "hintParams": {}
+    },
+    {
+      "stepId": "img2img-1",
+      "capability": "img2img",
+      "prefer": [],
+      "timeoutMs": 30000,
+      "hintParams": {}
+    }
+  ]
+}

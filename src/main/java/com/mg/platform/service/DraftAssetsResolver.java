@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Resolve draft assets either from local storage or remote URLs.
@@ -86,18 +87,14 @@ public class DraftAssetsResolver {
     }
 
     private byte[] readLocal(String storageUrl) throws IOException {
-        Path path;
-        if (storageUrl.startsWith("/storage/designer/")) {
-            // map to designer.storage.base-path
-            String relative = storageUrl.replaceFirst("^/storage/designer/", "");
-            path = Paths.get(storageBasePath, relative);
-        } else {
-            // treat as filesystem path (relative or absolute)
-            path = Paths.get(storageUrl);
-        }
-
+        Path path = resolveLocalAssetPath(storageUrl);
         if (!Files.exists(path)) {
-            throw new IOException("Local asset file not found: " + path);
+            Path legacy = tryResolveLegacyAssetsStylesRef(storageUrl);
+            if (legacy != null && Files.exists(legacy)) {
+                path = legacy;
+            } else {
+                throw new IOException("Local asset file not found: " + path);
+            }
         }
 
         long size = Files.size(path);
@@ -106,6 +103,41 @@ public class DraftAssetsResolver {
         }
 
         return Files.readAllBytes(path);
+    }
+
+    private Path resolveLocalAssetPath(String storageUrl) {
+        if (storageUrl.startsWith("/storage/designer/")) {
+            String relative = storageUrl.replaceFirst("^/storage/designer/", "");
+            return Paths.get(storageBasePath, relative);
+        }
+        return Paths.get(storageUrl);
+    }
+
+    /**
+     * 旧版控制台把 style 图写成 {@code assets/styles/{uuid}_file.png}，会被当成相对 cwd 路径。
+     * 实际文件在 {@code {storageBasePath}/assets/{draftId}/{uuid}_file.png}，按文件名在 assets/* 下搜索一次。
+     */
+    private Path tryResolveLegacyAssetsStylesRef(String storageUrl) throws IOException {
+        String norm = storageUrl.replace('\\', '/');
+        if (!norm.startsWith("assets/styles/")) {
+            return null;
+        }
+        String fileName = Paths.get(norm).getFileName().toString();
+        if (fileName.isBlank()) {
+            return null;
+        }
+        Path assetsRoot = Paths.get(storageBasePath, "assets");
+        if (!Files.isDirectory(assetsRoot)) {
+            return null;
+        }
+        try (Stream<Path> stream = Files.list(assetsRoot)) {
+            return stream
+                    .filter(Files::isDirectory)
+                    .map(d -> d.resolve(fileName))
+                    .filter(Files::isRegularFile)
+                    .findFirst()
+                    .orElse(null);
+        }
     }
 
     private byte[] downloadHttp(String url) throws IOException {

@@ -29,7 +29,8 @@ public class IdPhotoTemplateTypeStrategy implements TemplateTypeStrategy {
     @Override
     public void generateRuntimeFiles(TemplateTypeRuntimeContext ctx) throws IOException {
         ObjectMapper objectMapper = ctx.getObjectMapper();
-        ObjectNode manifest = DesignerManifestSupport.buildRuntimeManifestNode(ctx.getDraft(), ctx.getVersionSemver(), objectMapper);
+        ObjectNode manifest =
+                DesignerManifestSupport.buildRuntimeManifestNode(ctx.getDraft(), ctx.getVersionSemver(), objectMapper, null);
 
         ObjectNode assetsNode = manifest.putObject("assets");
         assetsNode.put("basePath", "assets");
@@ -91,7 +92,11 @@ public class IdPhotoTemplateTypeStrategy implements TemplateTypeStrategy {
         Map<String, byte[]> overrides = new HashMap<>();
         List<String> deletePrefixes = new ArrayList<>();
 
-        ObjectNode manifest = DesignerManifestSupport.buildExportManifestNode(ctx.getTemplateCode(), ctx.getVersionSemver(), objectMapper);
+        JsonNode baselineManifest =
+                DesignerManifestSupport.readManifestJsonFromZip(ctx.getBaseZipBytes(), objectMapper);
+        ObjectNode manifest =
+                DesignerManifestSupport.buildExportManifestNode(
+                        ctx.getTemplateCode(), ctx.getVersionSemver(), objectMapper, baselineManifest);
         overrides.put("manifest.json", objectMapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest));
 
         ObjectNode rules = objectMapper.createObjectNode();

@@ -2,6 +2,7 @@ package com.mg.platform.service;
 
 import com.mg.platform.domain.TemplateType;
 import com.mg.platform.repo.TemplateTypeRepository;
+import com.mg.platform.service.designer.type.TemplateTypeRegistry;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -9,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 运营字典 CRUD：{@code template_types}。更新请求<strong>不允许修改</strong> {@code code}。
@@ -18,6 +20,7 @@ import java.util.List;
 public class TemplateTypeAdminService {
 
     private final TemplateTypeRepository templateTypeRepository;
+    private final TemplateTypeRegistry templateTypeRegistry;
 
     public List<TemplateType> listNotDeleted() {
         return templateTypeRepository.findAllByDeletedAtIsNullOrderBySortOrderAscCodeAsc();
@@ -40,6 +43,12 @@ public class TemplateTypeAdminService {
                 .orElseThrow(() -> new RuntimeException("Template type not found"));
     }
 
+    public List<StrategyOption> listStrategyOptions() {
+        return templateTypeRegistry.registeredKeys().stream()
+                .map(k -> new StrategyOption(k, k))
+                .toList();
+    }
+
     @Transactional
     public TemplateType create(CreateTemplateTypeRequest request) {
         String code = request.getCode() == null ? null : request.getCode().trim();
@@ -53,7 +62,7 @@ public class TemplateTypeAdminService {
         t.setCode(code);
         t.setName(request.getName() == null ? "" : request.getName().trim());
         t.setDescription(request.getDescription());
-        t.setStrategyKey(request.getStrategyKey());
+        t.setStrategyKey(normalizeAndValidateStrategyKey(request.getStrategyKey()));
         t.setDesignerSchemaKey(request.getDesignerSchemaKey());
         t.setEnabled(request.isEnabled());
         t.setSortOrder(request.getSortOrder());
@@ -73,7 +82,7 @@ public class TemplateTypeAdminService {
             t.setDescription(request.getDescription());
         }
         if (request.getStrategyKey() != null) {
-            t.setStrategyKey(request.getStrategyKey().isBlank() ? null : request.getStrategyKey().trim());
+            t.setStrategyKey(normalizeAndValidateStrategyKey(request.getStrategyKey()));
         }
         if (request.getDesignerSchemaKey() != null) {
             t.setDesignerSchemaKey(
@@ -102,6 +111,19 @@ public class TemplateTypeAdminService {
         templateTypeRepository.save(t);
     }
 
+    private String normalizeAndValidateStrategyKey(String strategyKey) {
+        if (strategyKey == null || strategyKey.isBlank()) {
+            return null;
+        }
+        String normalized = strategyKey.trim();
+        Set<String> allowed = templateTypeRegistry.registeredKeys();
+        if (!allowed.contains(normalized)) {
+            throw new RuntimeException(
+                    "Invalid strategyKey: " + normalized + ". Allowed values: " + String.join(", ", allowed));
+        }
+        return normalized;
+    }
+
     @Data
     public static class CreateTemplateTypeRequest {
         private String code;
@@ -121,5 +143,11 @@ public class TemplateTypeAdminService {
         private String designerSchemaKey;
         private Integer sortOrder;
         private Boolean enabled;
+    }
+
+    @Data
+    public static class StrategyOption {
+        private final String key;
+        private final String label;
     }
 }

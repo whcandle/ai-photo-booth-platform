@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-photo-booth.local/schema/rules.schema.v1.json",
+  "title": "Template Rules Schema v1",
+  "description": "Minimal unified rules.json schema for template runtime.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "rulesSchemaVersion",
+    "steps"
+  ],
+  "properties": {
+    "rulesSchemaVersion": {
+      "type": "string",
+      "const": "1.0.0",
+      "description": "Schema version for rules.json."
+    },
+    "pipelineMode": {
+      "type": "string",
+      "description": "Optional pipeline mode marker."
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    }
+  },
+  "$defs": {
+    "step": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "stepId",
+        "capability",
+        "prefer",
+        "timeoutMs",
+        "hintParams"
+      ],
+      "properties": {
+        "stepId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capability": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Capability name, e.g. segmentation/img2img/replaceClothes."
+        },
+        "prefer": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Preferred provider codes sorted by priority. For segmentation, recommended default is [\"removebg\", \"rembg\"]. For img2img, default [] means fallback to policy/priority."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30000,
+          "description": "Per-step timeout in milliseconds. Default 30000 (30s)."
+        },
+        "hintParams": {
+          "type": "object",
+          "default": {},
+          "description": "Provider/capability hints passed to resolve/runtime."
+        }
+      }
+    }
+  }
+}

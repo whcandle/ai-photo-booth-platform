@@ -1,6 +1,7 @@
 package com.mg.platform.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.mg.platform.domain.Template;
 import com.mg.platform.domain.TemplateBuild;
@@ -12,11 +13,14 @@ import com.mg.platform.repo.TemplateDraftAssetRepository;
 import com.mg.platform.repo.TemplateDraftRepository;
 import com.mg.platform.repo.TemplateRepository;
 import com.mg.platform.repo.TemplateVersionRepository;
+import com.mg.platform.storage.ObjectStorageException;
+import com.mg.platform.storage.ObjectStorageService;
 import com.mg.platform.service.designer.type.DesignerManifestSupport;
 import com.mg.platform.service.designer.type.TemplateTypeRegistry;
 import com.mg.platform.service.designer.type.TemplateTypeRuntimeContext;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -30,15 +34,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class TemplateDesignerService {
 
     private final TemplateDraftRepository draftRepository;
@@ -47,6 +56,7 @@ public class TemplateDesignerService {
     private final TemplateRepository templateRepository;
     private final TemplateVersionRepository versionRepository;
     private final AdminService adminService;
+    private final ObjectStorageService objectStorageService;
     private final RestTemplate restTemplate;
     private final TemplateDesignerExportService exportService;
     private final TemplateTypeRoutingService templateTypeRoutingService;
@@ -59,6 +69,12 @@ public class TemplateDesignerService {
 
     @Value("${designer.pipeline.url:http://localhost:9002}")
     private String pipelineBaseUrl;
+
+    @Value("${oss.designer-preview-key-prefix:designer/previews}")
+    private String designerPreviewKeyPrefix;
+
+    @Value("${oss.sign-expire-minutes.designer-preview:60}")
+    private int designerPreviewSignExpireMinutes;
 
     public TemplateDraft createDraft(CreateDraftRequest request) {
         Template template = templateRepository.findByIdNotDeleted(request.getTemplateId())
@@ -134,12 +150,11 @@ public class TemplateDesignerService {
                 .orElseThrow(() -> new RuntimeException("Draft not found"));
 
         TemplateVersion baseVersion = draft.getBaseVersion();
-        if (baseVersion == null || baseVersion.getPackageUrl() == null) {
-            throw new RuntimeException("Base version with packageUrl is required for preview");
+        if (baseVersion == null || !hasBasePackageSource(baseVersion)) {
+            throw new RuntimeException("Base version requires package_object_key (OSS) or package_url for preview");
         }
 
-        // 下载 base ZIP
-        byte[] baseZipBytes = downloadBaseZip(baseVersion.getPackageUrl());
+        byte[] baseZipBytes = downloadBaseVersionZip(baseVersion);
 
         // 调用 ExportService，根据 editor_state_json 生成新的 ZIP
         String editorType = draft.getTemplate().getDesignerType();
@@ -154,15 +169,15 @@ public class TemplateDesignerService {
                 draft.getEditorStateJson()
         );
 
-        // 写入本地存储，生成 packageUrl
-        Path zipPath = saveZipBytesToStorage(outZipBytes, templateCode, versionSemver);
-        String tempZipUrl = uploadZipToStorage(zipPath.toString(), templateCode, versionSemver);
-
         // 计算 SHA256
         String sha256 = calculateSHA256(new ByteArrayInputStream(outZipBytes));
+        validatePublishedZip(outZipBytes, templateCode, versionSemver);
 
-        // 调用 image-pipeline 预览
-        String previewUrl = callPipelinePreview(draft, tempZipUrl, sha256);
+        // 预览：pipeline 用短 TTL 预签名 URL（或 dev 下本地路径）；不写 template_versions / build
+        String previewDownloadUrl =
+                resolvePreviewPipelineDownloadUrl(outZipBytes, templateCode, versionSemver, draftId);
+
+        String previewUrl = callPipelinePreview(draft, previewDownloadUrl, sha256);
 
         return new PreviewResponse(previewUrl);
     }
@@ -173,12 +188,11 @@ public class TemplateDesignerService {
                 .orElseThrow(() -> new RuntimeException("Draft not found"));
 
         TemplateVersion baseVersion = draft.getBaseVersion();
-        if (baseVersion == null || baseVersion.getPackageUrl() == null) {
-            throw new RuntimeException("Base version with packageUrl is required for publish");
+        if (baseVersion == null || !hasBasePackageSource(baseVersion)) {
+            throw new RuntimeException("Base version requires package_object_key (OSS) or package_url for publish");
         }
 
-        // 下载 base ZIP
-        byte[] baseZipBytes = downloadBaseZip(baseVersion.getPackageUrl());
+        byte[] baseZipBytes = downloadBaseVersionZip(baseVersion);
 
         // 调用 ExportService，根据 editor_state_json 生成新的 ZIP（与 preview 逻辑相同）
         String editorType = draft.getTemplate().getDesignerType();
@@ -216,7 +230,12 @@ public class TemplateDesignerService {
         version.setVersion(request.getVersionSemver());
         version.setPackageUrl(zipUrl);
         version.setChecksum(sha256);
-        version.setManifestJson(generateManifestJsonForVersion(draft, request.getVersionSemver()));
+        JsonNode publishedManifest = DesignerManifestSupport.readManifestJsonFromZip(outZipBytes, objectMapper);
+        if (publishedManifest != null) {
+            version.setManifestJson(objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(publishedManifest));
+        } else {
+            version.setManifestJson(generateManifestJsonForVersion(draft, request.getVersionSemver(), baseZipBytes));
+        }
         version.setStatus("INACTIVE");
         version = versionRepository.save(version);
 
@@ -236,7 +255,18 @@ public class TemplateDesignerService {
         Path storageDir = Paths.get(storageBasePath, "assets", draftId.toString());
         Files.createDirectories(storageDir);
 
-        String filename = UUID.randomUUID().toString() + "_" + file.getOriginalFilename();
+        String originalFilename = file.getOriginalFilename();
+        String safeName;
+        if (originalFilename == null || originalFilename.isBlank()) {
+            safeName = "asset.bin";
+        } else {
+            String normalized = originalFilename.replace("\\", "/");
+            safeName = Paths.get(normalized).getFileName().toString();
+            if (safeName.isBlank()) {
+                safeName = "asset.bin";
+            }
+        }
+        String filename = UUID.randomUUID().toString() + "_" + safeName;
         Path filePath = storageDir.resolve(filename);
         file.transferTo(filePath.toFile());
 
@@ -339,6 +369,110 @@ public class TemplateDesignerService {
         return hexString.toString();
     }
 
+    private void validatePublishedZip(byte[] zipBytes, String expectedTemplateCode, String expectedVersion) throws IOException {
+        Set<String> names = new HashSet<>();
+        String manifestText = null;
+        String rulesText = null;
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                names.add(entry.getName());
+                if ("manifest.json".equals(entry.getName())) {
+                    manifestText = new String(zis.readAllBytes());
+                } else if ("rules.json".equals(entry.getName())) {
+                    rulesText = new String(zis.readAllBytes());
+                }
+            }
+        }
+
+        requireZipEntry(names, "manifest.json");
+        requireZipEntry(names, "rules.json");
+        requireZipEntry(names, "flow.json");
+        requireZipEntry(names, "ai.json");
+        boolean hasAssets = names.stream().anyMatch(n -> n.startsWith("assets/"));
+        if (!hasAssets) {
+            throw new RuntimeException("invalid package: assets/ directory content not found");
+        }
+
+        if (manifestText == null || manifestText.isBlank()) {
+            throw new RuntimeException("invalid package: manifest.json is empty");
+        }
+        JsonNode manifest = objectMapper.readTree(manifestText);
+        String templateCode = textOrNull(manifest, "templateCode");
+        String versionSemver = textOrNull(manifest, "versionSemver");
+        if (versionSemver == null) {
+            versionSemver = textOrNull(manifest, "version");
+        }
+        if (templateCode != null && !templateCode.equals(expectedTemplateCode)) {
+            throw new RuntimeException("manifest templateCode mismatch");
+        }
+        if (versionSemver != null && !versionSemver.equals(expectedVersion)) {
+            throw new RuntimeException("manifest version mismatch");
+        }
+        validateRulesSchema(rulesText);
+    }
+
+    private void requireZipEntry(Set<String> names, String required) {
+        if (!names.contains(required)) {
+            throw new RuntimeException("invalid package: missing " + required);
+        }
+    }
+
+    private String textOrNull(JsonNode node, String field) {
+        if (node == null || node.get(field) == null || node.get(field).isNull()) {
+            return null;
+        }
+        return node.get(field).asText();
+    }
+
+    private void validateRulesSchema(String rulesText) {
+        if (rulesText == null || rulesText.isBlank()) {
+            throw new RuntimeException("invalid package: rules.json is empty");
+        }
+        try {
+            JsonNode rules = objectMapper.readTree(rulesText);
+            if (rules == null || !rules.isObject()) {
+                throw new RuntimeException("invalid rules.json: root must be object");
+            }
+
+            JsonNode steps = rules.get("steps");
+            if (steps != null && !steps.isNull()) {
+                if (!steps.isArray()) {
+                    throw new RuntimeException("invalid rules.json: steps must be array");
+                }
+                for (int i = 0; i < steps.size(); i++) {
+                    JsonNode step = steps.get(i);
+                    if (textOrNull(step, "capability") == null) {
+                        throw new RuntimeException("invalid rules.json: steps[" + i + "].capability is required");
+                    }
+                    JsonNode prefer = step.get("prefer");
+                    if (prefer != null && !prefer.isNull() && !prefer.isArray()) {
+                        throw new RuntimeException("invalid rules.json: steps[" + i + "].prefer must be array");
+                    }
+                    JsonNode timeoutMs = step.get("timeoutMs");
+                    if (timeoutMs != null && !timeoutMs.isNull() && !timeoutMs.isNumber()) {
+                        throw new RuntimeException("invalid rules.json: steps[" + i + "].timeoutMs must be number");
+                    }
+                    JsonNode hintParams = step.get("hintParams");
+                    if (hintParams != null && !hintParams.isNull() && !hintParams.isObject()) {
+                        throw new RuntimeException("invalid rules.json: steps[" + i + "].hintParams must be object");
+                    }
+                }
+                return;
+            }
+
+            // legacy compatibility: accept segmentation/ai style rules
+            if (rules.get("segmentation") != null || rules.get("ai") != null) {
+                return;
+            }
+            throw new RuntimeException("invalid rules.json: missing steps[] or legacy segmentation/ai blocks");
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Exception e) {
+            throw new RuntimeException("invalid rules.json: " + e.getMessage(), e);
+        }
+    }
+
     /**
      * 基于 draft.editor_state_json 生成运行时文件：manifest.json / rules.json / flow.json
      * <p>通过 {@link TemplateTypeRegistry} 分发至各 {@link com.mg.platform.service.designer.type.TemplateTypeStrategy}。</p>
@@ -354,9 +488,11 @@ public class TemplateDesignerService {
         templateTypeRegistry.resolve(registryKey).generateRuntimeFiles(ctx);
     }
 
-    private String generateManifestJsonForVersion(TemplateDraft draft, String versionSemver) {
+    private String generateManifestJsonForVersion(TemplateDraft draft, String versionSemver, byte[] baseZipBytes) {
         try {
-            ObjectNode manifest = DesignerManifestSupport.buildRuntimeManifestNode(draft, versionSemver, objectMapper);
+            JsonNode baseline = DesignerManifestSupport.readManifestJsonFromZip(baseZipBytes, objectMapper);
+            ObjectNode manifest =
+                    DesignerManifestSupport.buildRuntimeManifestNode(draft, versionSemver, objectMapper, baseline);
             return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifest);
         } catch (Exception e) {
             throw new RuntimeException("Failed to generate manifestJson for version: " + e.getMessage(), e);
@@ -376,6 +512,103 @@ public class TemplateDesignerService {
         Path path = dir.resolve(fileName);
         Files.write(path, zipBytes);
         return path;
+    }
+
+    /**
+     * 供 image-pipeline 拉取预览 ZIP：优先 OSS 临时对象 + 短有效期预签名 URL（不写库）。
+     * {@code object-storage.type=none} 时回退本地 builds 路径，便于开发。
+     */
+    private String resolvePreviewPipelineDownloadUrl(
+            byte[] outZipBytes, String templateCode, String versionSemver, Long draftId) throws IOException {
+        String objectKey = buildDesignerPreviewObjectKey(draftId);
+        try {
+            objectStorageService.putObject(objectKey, outZipBytes, "application/zip");
+            int minutes = Math.max(1, designerPreviewSignExpireMinutes);
+            return objectStorageService.signGetUrl(objectKey, Duration.ofMinutes(minutes));
+        } catch (ObjectStorageException e) {
+            log.warn(
+                    "[designer-preview] object storage unavailable, fallback local downloadUrl for pipeline: {}",
+                    e.getMessage());
+            Path zipPath = saveZipBytesToStorage(outZipBytes, templateCode, versionSemver);
+            return uploadZipToStorage(zipPath.toString(), templateCode, versionSemver);
+        }
+    }
+
+    private String buildDesignerPreviewObjectKey(Long draftId) {
+        String prefix =
+                (designerPreviewKeyPrefix == null || designerPreviewKeyPrefix.isBlank())
+                        ? "designer/previews"
+                        : designerPreviewKeyPrefix.trim();
+        while (prefix.startsWith("/")) {
+            prefix = prefix.substring(1);
+        }
+        while (prefix.endsWith("/")) {
+            prefix = prefix.substring(0, prefix.length() - 1);
+        }
+        return prefix + "/draft_" + draftId + "/" + UUID.randomUUID() + ".zip";
+    }
+
+    private boolean hasBasePackageSource(TemplateVersion baseVersion) {
+        if (resolveOssObjectKeyForBasePackage(baseVersion.getPackageObjectKey()) != null) {
+            return true;
+        }
+        String u = baseVersion.getPackageUrl();
+        return u != null && !u.isBlank();
+    }
+
+    /**
+     * 基线包：优先 {@code package_object_key} → OSS SDK；否则 {@code package_url}（HTTP 或本地路径，与历史行为一致）。
+     */
+    private byte[] downloadBaseVersionZip(TemplateVersion baseVersion) throws IOException {
+        String ossKey = resolveOssObjectKeyForBasePackage(baseVersion.getPackageObjectKey());
+        if (ossKey != null) {
+            try {
+                return objectStorageService.getObject(ossKey);
+            } catch (ObjectStorageException e) {
+                throw new IOException("Failed to load base zip from OSS (package_object_key): " + e.getMessage(), e);
+            }
+        }
+        String packageUrl = baseVersion.getPackageUrl();
+        if (packageUrl == null || packageUrl.isBlank()) {
+            throw new IllegalArgumentException("package_url must not be null or empty when package_object_key is absent");
+        }
+        return downloadBaseZip(packageUrl);
+    }
+
+    /** 与 AdminService 创建版本校验相同的 key 解析（占位、http(s) 取 path 等）。 */
+    private static String resolveOssObjectKeyForBasePackage(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String t = raw.trim();
+        if (t.isEmpty() || isPlaceholderPackageObjectKey(t)) {
+            return null;
+        }
+        if (t.startsWith("http://") || t.startsWith("https://")) {
+            String path = extractPathFromHttpUrl(t);
+            return (path == null || path.isBlank()) ? null : path;
+        }
+        return t;
+    }
+
+    private static boolean isPlaceholderPackageObjectKey(String trimmedNonEmpty) {
+        return "PENDING".equalsIgnoreCase(trimmedNonEmpty) || "__PENDING__".equalsIgnoreCase(trimmedNonEmpty);
+    }
+
+    private static String extractPathFromHttpUrl(String url) {
+        try {
+            URI uri = URI.create(url);
+            String path = uri.getPath();
+            if (path == null || path.isBlank()) {
+                return null;
+            }
+            if (path.startsWith("/")) {
+                path = path.substring(1);
+            }
+            return path.isEmpty() ? null : path;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private byte[] downloadBaseZip(String packageUrl) throws IOException {
@@ -419,13 +652,16 @@ public class TemplateDesignerService {
         return Files.readAllBytes(path);
     }
 
-    private String callPipelinePreview(TemplateDraft draft, String zipUrl, String sha256) {
+    /**
+     * @param downloadUrl 可 HTTP GET 的 ZIP 地址（预览场景推荐短 TTL 预签名 URL，不落库）
+     */
+    private String callPipelinePreview(TemplateDraft draft, String downloadUrl, String sha256) {
         try {
             // 准备请求体
             Map<String, Object> requestBody = new HashMap<>();
             requestBody.put("templateCode", draft.getTemplate().getCode());
             requestBody.put("versionSemver", "preview_" + draft.getId());
-            requestBody.put("downloadUrl", zipUrl);
+            requestBody.put("downloadUrl", downloadUrl);
             requestBody.put("checksumSha256", sha256);
             // 需要一个测试图片路径，这里简化处理
             requestBody.put("rawPath", getDefaultTestImagePath());

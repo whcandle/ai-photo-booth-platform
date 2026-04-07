@@ -2,6 +2,7 @@ package com.mg.platform.service;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.mg.platform.common.util.JwtUtil;
+import com.mg.platform.common.util.TemplatePackageKeyUtil;
 import com.mg.platform.domain.Activity;
 import com.mg.platform.domain.ActivityTemplate;
 import com.mg.platform.domain.Device;
@@ -9,12 +10,15 @@ import com.mg.platform.domain.DeviceActivityAssignment;
 import com.mg.platform.domain.Template;
 import com.mg.platform.domain.TemplateVersion;
 import com.mg.platform.repo.*;
+import com.mg.platform.storage.ObjectStorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -34,9 +38,14 @@ public class DeviceService {
     private final TemplateRepository templateRepository;
     private final TemplateVersionRepository templateVersionRepository;
     private final JwtUtil jwtUtil;
+    private final ObjectStorageService objectStorageService;
 
     @Value("${jwt.expiration}")
     private Long jwtExpiration;
+
+    /** 设备列表模板包：对 package_object_key 做 GET 预签名的有效分钟数（downloadUrl 优先走短期签名） */
+    @Value("${oss.sign-expire-minutes.template:10}")
+    private int templateSignExpireMinutes;
 
     public List<Activity> getDeviceActivities(Long deviceId) {
         List<DeviceActivityAssignment> assignments = assignmentRepository.findByDeviceIdAndStatus(deviceId, "ACTIVE");
@@ -119,6 +128,8 @@ public class DeviceService {
                     String normalizedPackageObjectKey =
                             normalizePackageObjectKey(tv.getPackageObjectKey(), tv.getPackageUrl());
 
+                    String downloadUrl = resolveDeviceDownloadUrl(tv.getPackageUrl(), normalizedPackageObjectKey);
+
                     return new TemplateInfo(
                             t.getId(),                          // templateId (deprecated, kept for compatibility)
                             templateCode,                        // templateCode (new: from Template.code)
@@ -126,7 +137,7 @@ public class DeviceService {
                             t.getCoverUrl(),                     // coverUrl
                             tv.getVersion(),                     // version (deprecated, kept for compatibility)
                             tv.getVersion(),                     // versionSemver (new: from TemplateVersion.version)
-                            tv.getPackageUrl(),                  // downloadUrl
+                            downloadUrl,                         // downloadUrl: 有 package_url 优先（老 URL 可继续访问）；否则预签名 key
                             tv.getChecksum(),                    // checksumSha256 (renamed from checksum)
                             normalizedPackageObjectKey,          // packageObjectKey (normalized OSS object key)
                             at.getIsEnabled(),                   // enabled (from activity_templates.is_enabled)
@@ -143,29 +154,33 @@ public class DeviceService {
      * 1. packageObjectKey should always be an OSS object key, e.g. "templates/tpl_001/1.0.0/package.zip"
      * 2. If packageObjectKey is a full URL, convert it to the URL path without leading slash
      * 3. If packageObjectKey is null/blank but downloadUrl is an OSS URL, derive key from downloadUrl
-     * 4. If parsing fails, fall back to the original non-blank value
+     * 4. Never return a raw http(s) URL as packageObjectKey (if path extraction fails, try downloadUrl then null)
      */
     private String normalizePackageObjectKey(String packageObjectKey, String downloadUrl) {
         // Preferred: explicit packageObjectKey value
         String candidate = (packageObjectKey != null ? packageObjectKey.trim() : null);
 
         if (candidate != null && !candidate.isBlank()) {
-            // If candidate looks like a URL, extract its path part as key
+            // If candidate looks like a URL, extract its path part as key — do not return the URL string
             if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
-                String keyFromUrl = extractPathFromUrl(candidate);
+                String keyFromUrl = TemplatePackageKeyUtil.extractPathFromHttpUrl(candidate);
                 if (keyFromUrl != null && !keyFromUrl.isBlank()) {
                     return keyFromUrl;
                 }
+                log.warn(
+                    "[device-templates] package_object_key is URL but no usable path; will try package_url. raw={}",
+                    candidate);
+            } else {
+                // Already looks like an object key
+                return candidate;
             }
-            // Already looks like a key, return as-is
-            return candidate;
         }
 
         // Fallback: derive key from downloadUrl when packageObjectKey is not provided
         if (downloadUrl != null) {
             String trimmedDownloadUrl = downloadUrl.trim();
             if (trimmedDownloadUrl.startsWith("http://") || trimmedDownloadUrl.startsWith("https://")) {
-                String keyFromUrl = extractPathFromUrl(trimmedDownloadUrl);
+                String keyFromUrl = TemplatePackageKeyUtil.extractPathFromHttpUrl(trimmedDownloadUrl);
                 if (keyFromUrl != null && !keyFromUrl.isBlank()) {
                     return keyFromUrl;
                 }
@@ -177,22 +192,31 @@ public class DeviceService {
     }
 
     /**
-     * Extract the path portion from a URL string and remove leading slash.
-     * Example: https://bucket.oss-cn-beijing.aliyuncs.com/templates/a/b.zip -> templates/a/b.zip
+     * 设备侧模板包 {@code downloadUrl}（HTTP GET 即可拉 ZIP）。
+     * <ul>
+     *   <li>非空 {@code package_url} 时<strong>优先</strong>返回该持久化地址，保证老版本已发布 URL 继续可访问、与历史集成一致。</li>
+     *   <li>{@code package_url} 为空时，对规范化后的 {@code package_object_key} 生成短期 GET 预签名 URL。</li>
+     * </ul>
      */
-    private String extractPathFromUrl(String url) {
+    private String resolveDeviceDownloadUrl(String packageUrl, String normalizedObjectKey) {
+        String trimmedUrl = packageUrl != null ? packageUrl.trim() : "";
+        if (StringUtils.hasText(trimmedUrl)) {
+            return trimmedUrl;
+        }
+
+        if (!StringUtils.hasText(normalizedObjectKey)) {
+            log.warn(
+                "[device-templates] No downloadUrl: package_url blank and no usable package_object_key (normalized empty)");
+            return null;
+        }
         try {
-            java.net.URI uri = java.net.URI.create(url);
-            String path = uri.getPath();
-            if (path == null || path.isBlank()) {
-                return null;
-            }
-            if (path.startsWith("/")) {
-                path = path.substring(1);
-            }
-            return path;
-        } catch (IllegalArgumentException e) {
-            // Invalid URL format, fall back to null so caller can decide
+            int minutes = Math.max(1, templateSignExpireMinutes);
+            return objectStorageService.signGetUrl(normalizedObjectKey, Duration.ofMinutes(minutes));
+        } catch (Exception e) {
+            log.error(
+                "[device-templates] signGetUrl failed for objectKey={}, err={}",
+                normalizedObjectKey,
+                e.getMessage());
             return null;
         }
     }
@@ -258,12 +282,17 @@ public class DeviceService {
         log.info("Device heartbeat updated: deviceId={}, success=true", deviceId);
     }
 
+    /**
+     * 设备客户端应使用 {@link #downloadUrl} 拉取 ZIP（与平台 Device API 一致）；值来自库列 {@code package_url}（列保留，供老客户端与运维）或按 {@link #packageObjectKey} 预签名。
+     * {@link #packageObjectKey} 为 OSS 键元数据，客户端勿自行拼公开访问 URL。
+     */
     public static class TemplateInfo {
         // New fields (stable API)
         private String templateCode;      // From Template.code
         private String versionSemver;      // From TemplateVersion.version (semver format)
         @JsonProperty("checksumSha256")
         private String checksumSha256;     // From TemplateVersion.checksum (renamed for clarity)
+        /** OSS 对象键；仅供元数据/ Booth 侧索引，不是设备下载入口 */
         private String packageObjectKey;  // From TemplateVersion.packageObjectKey (OSS object key)
         
         // Deprecated fields (kept for backward compatibility, will be removed in future)
@@ -275,6 +304,7 @@ public class DeviceService {
         // Other fields
         private String name;
         private String coverUrl;
+        /** 模板包 HTTP(S) 下载地址；与 {@code template_versions.package_url} 同源（列长期保留），非空时优先于临时预签名 */
         private String downloadUrl;
         private Boolean enabled;
         private String updatedAt;          // ISO8601 format (UTC)

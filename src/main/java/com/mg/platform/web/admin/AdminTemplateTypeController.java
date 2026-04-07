@@ -36,6 +36,15 @@ public class AdminTemplateTypeController {
         }
     }
 
+    @GetMapping("/strategy-options")
+    public ApiResponse<List<TemplateTypeAdminService.StrategyOption>> listStrategyOptions() {
+        try {
+            return ApiResponse.success(templateTypeAdminService.listStrategyOptions());
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
     @PostMapping
     public ApiResponse<TemplateType> create(@RequestBody TemplateTypeAdminService.CreateTemplateTypeRequest request) {
         try {
