@@ -41,4 +41,10 @@ public class TemplateType extends BaseEntity {
 
     @Column(name = "deleted_at")
     private LocalDateTime deletedAt;
+
+    @Column(name = "default_package_object_key", length = 255)
+    private String defaultPackageObjectKey;
+
+    @Column(name = "default_package_checksum", length = 64)
+    private String defaultPackageChecksum;
 }

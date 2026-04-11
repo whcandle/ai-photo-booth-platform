@@ -3,7 +3,9 @@ package com.mg.platform.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mg.platform.domain.Template;
+import com.mg.platform.domain.TemplateBuild;
 import com.mg.platform.domain.TemplateDraft;
+import com.mg.platform.domain.TemplateVersion;
 import com.mg.platform.repo.TemplateBuildRepository;
 import com.mg.platform.repo.TemplateDraftAssetRepository;
 import com.mg.platform.repo.TemplateDraftRepository;
@@ -22,11 +24,19 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Optional;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -34,6 +44,14 @@ import static org.mockito.Mockito.when;
  */
 @ExtendWith(MockitoExtension.class)
 class TemplateDesignerServiceTest {
+
+    @Test
+    void rewriteDesignerAssetPathsInJson_replacesDraftIdInUrl() {
+        String in = "{\"styleImage\":\"/storage/designer/assets/5/foo.png\"}";
+        String out = TemplateDesignerService.rewriteDesignerAssetPathsInJson(in, 5L, 99L);
+        assertTrue(out.contains("/storage/designer/assets/99/"));
+        assertFalse(out.contains("/storage/designer/assets/5/"));
+    }
 
     @Mock
     private TemplateDraftRepository draftRepository;
@@ -59,7 +77,7 @@ class TemplateDesignerServiceTest {
 
     private static TemplateTypeRoutingService routingMockMatchingDictionary() {
         TemplateTypeRoutingService routing = Mockito.mock(TemplateTypeRoutingService.class);
-        when(routing.resolveRegistryKey(anyString())).thenAnswer(inv -> {
+        Mockito.lenient().when(routing.resolveRegistryKey(anyString())).thenAnswer(inv -> {
             String c = inv.getArgument(0, String.class);
             if (c == null) {
                 throw new IllegalArgumentException("Unsupported designerType in runtime/export flow: null");
@@ -195,6 +213,87 @@ class TemplateDesignerServiceTest {
             Files.deleteIfExists(tempDir.resolve("flow.json"));
             Files.deleteIfExists(tempDir);
         }
+    }
+
+    @Test
+    void testPublishDraft_UploadsToOssAndWritesPackageObjectKey() throws Exception {
+        TemplateDraft draft = buildDraft("STYLE_PORTRAIT_V1", "{\"formState\":{\"ai\":{\"variants\":[]}}}");
+        TemplateVersion baseVersion = new TemplateVersion();
+        baseVersion.setId(20L);
+        baseVersion.setTemplate(draft.getTemplate());
+        baseVersion.setVersion("0.9.0");
+        baseVersion.setPackageObjectKey("templates/tpl_test/0.9.0/package.zip");
+        draft.setBaseVersion(baseVersion);
+
+        TemplateDesignerExportService exportServiceMock = Mockito.mock(TemplateDesignerExportService.class);
+        TemplateDesignerService publishService = new TemplateDesignerService(
+                draftRepository,
+                assetRepository,
+                buildRepository,
+                templateRepository,
+                versionRepository,
+                adminService,
+                objectStorageService,
+                restTemplate,
+                exportServiceMock,
+                Mockito.mock(TemplateTypeRoutingService.class),
+                new TemplateTypeRegistry()
+        );
+        ReflectionTestUtils.setField(publishService, "templatePackageKeyPrefix", "templates");
+        ReflectionTestUtils.setField(publishService, "designerPackageUrlSignExpireMinutes", 60);
+
+        byte[] baseZip = buildValidTemplateZip("tpl_test", "0.9.0");
+        byte[] outZip = buildValidTemplateZip("tpl_test", "1.2.3");
+
+        when(draftRepository.findById(10L)).thenReturn(Optional.of(draft));
+        when(objectStorageService.getObject("templates/tpl_test/0.9.0/package.zip")).thenReturn(baseZip);
+        when(exportServiceMock.exportZip(anyString(), anyString(), anyString(), any(byte[].class), anyString()))
+                .thenReturn(outZip);
+        when(objectStorageService.signGetUrl(eq("templates/tpl_test/1.2.3/package.zip"), any(Duration.class)))
+                .thenReturn("https://signed.example/templates/tpl_test/1.2.3/package.zip");
+        when(buildRepository.save(any(TemplateBuild.class))).thenAnswer(inv -> {
+            TemplateBuild b = inv.getArgument(0);
+            b.setId(101L);
+            return b;
+        });
+        when(versionRepository.save(any(TemplateVersion.class))).thenAnswer(inv -> {
+            TemplateVersion v = inv.getArgument(0);
+            v.setId(202L);
+            return v;
+        });
+
+        TemplateDesignerService.PublishRequest req = new TemplateDesignerService.PublishRequest();
+        req.setVersionSemver("1.2.3");
+        req.setActivate(false);
+
+        TemplateDesignerService.PublishResponse resp = publishService.publishDraft(10L, req);
+
+        verify(objectStorageService).putObject(eq("templates/tpl_test/1.2.3/package.zip"), eq(outZip), eq("application/zip"));
+        verify(buildRepository).save(any(TemplateBuild.class));
+        verify(versionRepository).save(any(TemplateVersion.class));
+        assertEquals(101L, resp.getBuildId());
+        assertEquals(202L, resp.getVersionId());
+        assertEquals("https://signed.example/templates/tpl_test/1.2.3/package.zip", resp.getZipUrl());
+    }
+
+    private byte[] buildValidTemplateZip(String templateCode, String versionSemver) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+            String manifest = "{\"templateCode\":\"" + templateCode + "\",\"versionSemver\":\"" + versionSemver + "\"}";
+            addZipEntry(zos, "manifest.json", manifest);
+            addZipEntry(zos, "rules.json", "{\"steps\":[{\"capability\":\"C_CUTOUT_COMPOSE\"}]}");
+            addZipEntry(zos, "flow.json", "{\"nodes\":[]}");
+            addZipEntry(zos, "ai.json", "{}");
+            addZipEntry(zos, "assets/.keep", "");
+        }
+        return baos.toByteArray();
+    }
+
+    private void addZipEntry(ZipOutputStream zos, String name, String content) throws Exception {
+        ZipEntry entry = new ZipEntry(name);
+        zos.putNextEntry(entry);
+        zos.write(content.getBytes());
+        zos.closeEntry();
     }
 
     private TemplateDraft buildDraft(String designerType, String editorStateJson) {

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -371,7 +372,7 @@ class AdminServiceTest {
     }
 
     @Test
-    void testCreateTemplateVersion_WithPackageObjectKey_Success() {
+    void testCreateTemplateVersion_WithPackageObjectKey_Success() throws Exception {
         // Given
         Long templateId = 1L;
         AdminService.CreateVersionRequest request = new AdminService.CreateVersionRequest();
@@ -390,19 +391,68 @@ class AdminServiceTest {
                     return version;
                 });
 
+        doNothing().when(objectStorageService).putObject(anyString(), any(), anyString());
+
         // When
         TemplateVersion result = adminService.createTemplateVersion(templateId, request);
 
-        // Then
+        // Then: 包经 rewrite 后写入版本专属 key，checksum 以最终字节为准
         assertNotNull(result);
         assertEquals("2.0.0", result.getVersion());
         assertEquals("https://example.com/package2.zip", result.getPackageUrl());
         assertEquals("templates/template-001/2.0.0/package.zip", result.getPackageObjectKey());
-        assertEquals(expectedChecksumTemplate001_v200, result.getChecksum());
         assertEquals("ACTIVE", result.getStatus());
+        assertEquals(Boolean.FALSE, result.getUsedDefaultBaselinePackage());
+
+        ArgumentCaptor<byte[]> zipCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(objectStorageService).putObject(eq("templates/template-001/2.0.0/package.zip"), zipCaptor.capture(), eq("application/zip"));
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        assertEquals(toHex(md.digest(zipCaptor.getValue())), result.getChecksum());
 
         verify(templateRepository, times(1)).findByIdNotDeleted(templateId);
         verify(templateVersionRepository, times(1)).save(any(TemplateVersion.class));
+    }
+
+    @Test
+    void testCreateTemplateVersion_DefaultBaseline_WritesManifestJsonWhenFrontendSendsEmptyObject() throws Exception {
+        Template t = new Template();
+        t.setId(1L);
+        t.setCode("template-001");
+        t.setName("Test Template");
+        t.setStatus("ACTIVE");
+        t.setDesignerType("GENERIC_V1");
+        t.setCreatedAt(LocalDateTime.now());
+        t.setUpdatedAt(LocalDateTime.now());
+
+        TemplateType tt = enabledTemplateTypeRow("GENERIC_V1");
+        tt.setDefaultPackageObjectKey("template-types/GENERIC_V1/default.zip");
+        when(templateTypeRepository.findByCodeAndNotDeleted("GENERIC_V1")).thenReturn(Optional.of(tt));
+
+        byte[] baselineZip = TemplatePackageZipFixture.minimalValidZip("template-001", "0.0.1");
+        when(objectStorageService.getObject("template-types/GENERIC_V1/default.zip")).thenReturn(baselineZip);
+        doNothing().when(objectStorageService).putObject(anyString(), any(), anyString());
+        when(objectStorageService.signGetUrl(anyString(), any(Duration.class))).thenReturn("https://signed/baseline");
+
+        when(templateRepository.findByIdNotDeleted(1L)).thenReturn(Optional.of(t));
+        when(templateVersionRepository.save(any(TemplateVersion.class))).thenAnswer(invocation -> {
+            TemplateVersion v = invocation.getArgument(0);
+            v.setId(99L);
+            return v;
+        });
+
+        AdminService.CreateVersionRequest request = new AdminService.CreateVersionRequest();
+        request.setVersion("6.0.2");
+        request.setPackageObjectKey(null);
+        request.setManifestJson("{}");
+
+        adminService.createTemplateVersion(1L, request);
+
+        ArgumentCaptor<TemplateVersion> verCap = ArgumentCaptor.forClass(TemplateVersion.class);
+        verify(templateVersionRepository).save(verCap.capture());
+        String mj = verCap.getValue().getManifestJson();
+        assertNotNull(mj);
+        assertTrue(mj.contains("template-001"), () -> "expected templateCode in manifest_json: " + mj);
+        assertTrue(mj.contains("6.0.2"), () -> "expected version in manifest_json: " + mj);
     }
 
     @Test
@@ -459,6 +509,7 @@ class AdminServiceTest {
                     version.setId(2L);
                     return version;
                 });
+        doNothing().when(objectStorageService).putObject(anyString(), any(), anyString());
 
         // When
         TemplateVersion result = adminService.createTemplateVersion(templateId, request);
@@ -466,6 +517,7 @@ class AdminServiceTest {
         // Then: 验证两个字段都保留了
         assertEquals("https://example.com/package2.zip", result.getPackageUrl());
         assertEquals("templates/template-001/2.0.0/package.zip", result.getPackageObjectKey());
+        assertEquals(Boolean.FALSE, result.getUsedDefaultBaselinePackage());
     }
 
     @Test
@@ -490,12 +542,13 @@ class AdminServiceTest {
     }
 
     @Test
-    void testCreateTemplateVersion_FromOssKey_GeneratesSignedPackageUrl() {
+    void testCreateTemplateVersion_FromOssKey_GeneratesSignedPackageUrl() throws Exception {
         Long templateId = 1L;
         byte[] zip = TemplatePackageZipFixture.minimalValidZip("template-001", "2.0.0");
         when(objectStorageService.getObject("templates/oss/pkg.zip")).thenReturn(zip);
-        when(objectStorageService.signGetUrl(eq("templates/oss/pkg.zip"), any(Duration.class)))
-                .thenReturn("https://signed.example/oss-pkg.zip");
+        when(objectStorageService.signGetUrl(eq("templates/template-001/2.0.0/package.zip"), any(Duration.class)))
+                .thenReturn("https://signed.final.example/pkg.zip");
+        doNothing().when(objectStorageService).putObject(anyString(), any(), anyString());
 
         AdminService.CreateVersionRequest request = new AdminService.CreateVersionRequest();
         request.setVersion("2.0.0");
@@ -509,13 +562,18 @@ class AdminServiceTest {
 
         TemplateVersion result = adminService.createTemplateVersion(templateId, request);
 
-        assertEquals("https://signed.example/oss-pkg.zip", result.getPackageUrl());
-        assertEquals("templates/oss/pkg.zip", result.getPackageObjectKey());
-        assertEquals(expectedChecksumTemplate001_v200, result.getChecksum());
+        assertEquals("https://signed.final.example/pkg.zip", result.getPackageUrl());
+        assertEquals("templates/template-001/2.0.0/package.zip", result.getPackageObjectKey());
+        assertEquals(Boolean.FALSE, result.getUsedDefaultBaselinePackage());
+
+        ArgumentCaptor<byte[]> zipCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(objectStorageService).putObject(eq("templates/template-001/2.0.0/package.zip"), zipCaptor.capture(), eq("application/zip"));
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        assertEquals(toHex(md.digest(zipCaptor.getValue())), result.getChecksum());
     }
 
     @Test
-    void testUploadTemplateVersionPackageZip_PutObjectAndWritesKey() {
+    void testUploadTemplateVersionPackageZip_PutObjectAndWritesKey() throws Exception {
         TemplateVersion v = new TemplateVersion();
         v.setId(1L);
         v.setTemplate(testTemplate);
@@ -537,16 +595,16 @@ class AdminServiceTest {
 
         assertEquals("templates/template-001/2.0.0/package.zip", result.getPackageObjectKey());
         assertEquals("https://signed.after-upload", result.getPackageUrl());
-        assertEquals(expectedChecksumTemplate001_v200, result.getChecksum());
-        verify(objectStorageService).putObject(eq("templates/template-001/2.0.0/package.zip"), eq(zip), eq("application/zip"));
+        ArgumentCaptor<byte[]> zipCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(objectStorageService).putObject(eq("templates/template-001/2.0.0/package.zip"), zipCaptor.capture(), eq("application/zip"));
+        MessageDigest mdPut = MessageDigest.getInstance("SHA-256");
+        assertEquals(toHex(mdPut.digest(zipCaptor.getValue())), result.getChecksum());
     }
 
     @Test
     void testUploadTemplatePackageZipStaging_ReturnsKeyAndChecksum_NoVersionSave() throws Exception {
         Long templateId = 1L;
         byte[] zip = TemplatePackageZipFixture.minimalValidZip("template-001", "2.0.0");
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        String expectedChecksum = toHex(digest.digest(zip));
 
         when(templateRepository.findByIdNotDeleted(templateId)).thenReturn(Optional.of(testTemplate));
         doNothing().when(objectStorageService).putObject(anyString(), any(), anyString());
@@ -555,8 +613,10 @@ class AdminServiceTest {
                 adminService.uploadTemplatePackageZipStaging(templateId, "2.0.0", zip);
 
         assertEquals("templates/template-001/2.0.0/package.zip", result.getPackageObjectKey());
-        assertEquals(expectedChecksum, result.getChecksum());
-        verify(objectStorageService).putObject(eq("templates/template-001/2.0.0/package.zip"), eq(zip), eq("application/zip"));
+        ArgumentCaptor<byte[]> zipCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(objectStorageService).putObject(eq("templates/template-001/2.0.0/package.zip"), zipCaptor.capture(), eq("application/zip"));
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        assertEquals(toHex(md.digest(zipCaptor.getValue())), result.getChecksum());
         verify(templateVersionRepository, never()).save(any(TemplateVersion.class));
     }
 
@@ -802,6 +862,46 @@ class AdminServiceTest {
         AdminService.PackageObjectKeyBackfillResult r2 =
                 adminService.backfillMissingPackageObjectKeys(true, true);
         assertEquals("WOULD_UPDATE", r2.getItems().get(0).getOutcome());
+    }
+
+    @Test
+    void getTemplateById_setsDesignerStrategyKeyFromTemplateTypeRouting() {
+        Template t = new Template();
+        t.setId(42L);
+        t.setCode("tpl_v2");
+        t.setName("N");
+        t.setDesignerType("STYLE_PORTRAIT_V2");
+        t.setContentJson("{}");
+        t.setStatus("ACTIVE");
+        t.setType("IMAGE");
+
+        when(templateRepository.findByIdNotDeleted(42L)).thenReturn(Optional.of(t));
+
+        TemplateType tt = new TemplateType();
+        tt.setCode("STYLE_PORTRAIT_V2");
+        tt.setStrategyKey("STYLE_PORTRAIT_V1");
+        tt.setEnabled(true);
+        when(templateTypeRepository.findByCodeAndNotDeleted("STYLE_PORTRAIT_V2")).thenReturn(Optional.of(tt));
+
+        Template result = adminService.getTemplateById(42L);
+        assertEquals("STYLE_PORTRAIT_V1", result.getDesignerStrategyKey());
+    }
+
+    @Test
+    void getTemplateById_designerStrategyKeyNullWhenRoutingFails() {
+        Template t = new Template();
+        t.setId(43L);
+        t.setCode("orphan");
+        t.setName("N");
+        t.setDesignerType("UNKNOWN_TYPE_XX");
+        t.setContentJson("{}");
+        t.setStatus("ACTIVE");
+        t.setType("IMAGE");
+        when(templateRepository.findByIdNotDeleted(43L)).thenReturn(Optional.of(t));
+        when(templateTypeRepository.findByCodeAndNotDeleted("UNKNOWN_TYPE_XX")).thenReturn(Optional.empty());
+
+        Template result = adminService.getTemplateById(43L);
+        assertNull(result.getDesignerStrategyKey());
     }
 
     /** 分页列表 DTO 序列化后不得携带包 / 内容等敏感字段（与 {@link AdminTemplateListItemDto} 契约一致）。 */

@@ -5,16 +5,17 @@ import com.mg.platform.domain.TemplateType;
 import com.mg.platform.service.TemplateTypeAdminService;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -84,6 +85,22 @@ public class AdminTemplateTypeController {
         try {
             templateTypeAdminService.softDelete(id);
             return ApiResponse.success(null);
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    /**
+     * 上传/覆盖模板类型默认基线包（MVP）：仅管理员使用。
+     * multipart 字段名：file
+     */
+    @PostMapping("/{id}/default-package")
+    public ApiResponse<TemplateType> uploadDefaultPackage(
+            @PathVariable Long id,
+            @RequestParam("file") MultipartFile file
+    ) {
+        try {
+            return ApiResponse.success(templateTypeAdminService.uploadDefaultPackage(id, file));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

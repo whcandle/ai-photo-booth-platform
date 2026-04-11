@@ -68,6 +68,10 @@ public class AdminController {
         }
     }
 
+    /**
+     * 返回 {@link com.mg.platform.domain.Template}；其中 {@code designerStrategyKey} 为 transient，
+     * 等于 {@code template_types.strategy_key}（经 {@code designerType} code 解析），供设计器 UI 与 Registry 对齐。
+     */
     @GetMapping("/templates/{id}")
     public ResponseEntity<ApiResponse<Template>> getTemplate(@PathVariable Long id) {
         try {
@@ -203,6 +207,22 @@ public class AdminController {
         try {
             TemplateVersion version = adminService.activateTemplateVersion(templateId, versionId);
             return ApiResponse.success(version);
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
+
+    /**
+     * Read-only helper for console: return manifest.json from template type default baseline package.
+     */
+    @GetMapping("/templates/{templateId}/default-baseline-manifest")
+    public ApiResponse<AdminService.DefaultBaselineManifestDto> getTemplateDefaultBaselineManifest(
+            @PathVariable Long templateId
+    ) {
+        try {
+            AdminService.DefaultBaselineManifestDto dto =
+                    adminService.getTemplateDefaultBaselineManifest(templateId);
+            return ApiResponse.success(dto);
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

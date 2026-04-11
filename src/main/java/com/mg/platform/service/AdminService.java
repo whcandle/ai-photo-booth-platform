@@ -30,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
@@ -43,6 +44,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 @Service
 @RequiredArgsConstructor
@@ -220,9 +222,25 @@ public class AdminService {
         return false;
     }
 
+    /**
+     * 管理端单条模板；附带 {@link Template#setDesignerStrategyKey}（由 {@link TemplateTypeRoutingService#resolveRegistryKey}
+     * 解析，与导出/Publish 同源）。解析失败时字段为 null，前端可隐藏设计器专用面板。
+     */
+    @Transactional(readOnly = true)
     public Template getTemplateById(Long id) {
-        return templateRepository.findByIdNotDeleted(id)
+        Template template = templateRepository.findByIdNotDeleted(id)
                 .orElseThrow(() -> new RuntimeException("Template not found"));
+        try {
+            String key = templateTypeRoutingService.resolveRegistryKey(template.getDesignerType());
+            template.setDesignerStrategyKey(key);
+        } catch (IllegalArgumentException ex) {
+            log.warn(
+                    "[admin] getTemplate id={} designerType={}: no designerStrategyKey ({})",
+                    id,
+                    template.getDesignerType(),
+                    ex.getMessage());
+        }
+        return template;
     }
 
     public Template createTemplate(CreateTemplateRequest request) {
@@ -255,6 +273,19 @@ public class AdminService {
         return normalized;
     }
 
+    /**
+     * 创建模板版本并落库；{@code manifest_json} 与 OSS 包内 {@code manifest.json} 是否一致取决于分支：
+     * <ul>
+     *   <li><b>已传 {@code package_object_key}</b>：下载 ZIP → {@link #rewriteZipManifest} → {@link #validateTemplatePackage}
+     *       → 写最终 OSS key；{@code manifest_json} 取重写后的 manifest（与 OSS 一致）。</li>
+     *   <li><b>未传 key 且存在模板类型默认基线包</b>：克隆基线 ZIP → 同上重写校验上传；
+     *       若调用方未显式传 manifestJson，则 {@code manifest_json} 为重写结果（与 OSS 一致）。</li>
+     *   <li><b>真占位</b>（未传 key、无默认基线）：无 OSS 包；{@code package_object_key} 为空，
+     *       {@code manifest_json} 仅为请求体或 {@code "{}"}，<strong>不存在可对齐的 ZIP</strong>，
+     *       与包内 manifest 一致须待后续 {@link #uploadTemplateVersionPackageZip} 或带 key 的创建/更新流程。</li>
+     * </ul>
+     * <p>设计器发布见 {@link TemplateDesignerService}（独立写入版本行与 manifest）。</p>
+     */
     public TemplateVersion createTemplateVersion(Long templateId, CreateVersionRequest request) {
         Template template = templateRepository.findByIdNotDeleted(templateId)
                 .orElseThrow(() -> new RuntimeException("Template not found"));
@@ -270,6 +301,59 @@ public class AdminService {
         // Placeholder mode: allow creating a TemplateVersion without OSS package info.
         // In this mode we intentionally skip OSS download, ZIP validation, and checksum calculation.
         if (blankToNull(rawPackageObjectKey) == null) {
+            // MVP fallback: if template type defines a default baseline package, clone it into this version.
+            String defaultKey = resolveDefaultPackageObjectKeyForTemplate(template);
+            if (StringUtils.hasText(defaultKey)) {
+                String ver = request.getVersion();
+                if (!StringUtils.hasText(ver)) {
+                    throw new RuntimeException("version is required");
+                }
+                String versionSemver = ver.trim();
+                byte[] defaultZip = downloadFromOss(defaultKey.trim());
+                RewriteZipResult rewritten = rewriteZipManifest(defaultZip, template.getCode(), versionSemver);
+                validateTemplatePackage(rewritten.getZipBytes(), template.getCode(), versionSemver);
+
+                String calculatedChecksum = calculateSHA256(new ByteArrayInputStream(rewritten.getZipBytes()));
+                String normalizedChecksum = normalizeChecksum(request.getChecksum());
+                if (normalizedChecksum != null && !normalizedChecksum.equals(calculatedChecksum)) {
+                    throw new RuntimeException("checksum mismatch: provided checksum does not match package bytes");
+                }
+
+                String objectKey = buildTemplatePackageObjectKey(template.getCode(), versionSemver);
+                try {
+                    objectStorageService.putObject(objectKey, rewritten.getZipBytes(), "application/zip");
+                } catch (ObjectStorageException e) {
+                    throw new RuntimeException("failed to upload package to object storage: " + e.getMessage(), e);
+                }
+
+                String storedUrl = packageUrlIn;
+                if (storedUrl == null) {
+                    try {
+                        int minutes = Math.max(1, adminPackageUrlSignExpireMinutes);
+                        storedUrl = objectStorageService.signGetUrl(objectKey, Duration.ofMinutes(minutes));
+                    } catch (Exception e) {
+                        log.warn("[admin] could not sign package_url (objectKey={}): {}", objectKey, e.getMessage());
+                    }
+                }
+
+                // 控制台常显式传 manifestJson: "{}"（与「未传」等价）；须仍写入重写后的包内 manifest，避免 DB 与 OSS 不一致。
+                if ("{}".equals(manifestJsonToStore.trim())) {
+                    manifestJsonToStore = rewritten.getManifestJson() != null ? rewritten.getManifestJson() : "{}";
+                }
+
+                TemplateVersion version = new TemplateVersion();
+                version.setTemplate(template);
+                version.setVersion(versionSemver);
+                version.setPackageUrl(storedUrl);
+                version.setPackageObjectKey(objectKey);
+                version.setChecksum(normalizedChecksum != null ? normalizedChecksum : calculatedChecksum);
+                version.setManifestJson(manifestJsonToStore);
+                version.setStatus("ACTIVE");
+                version.setUsedDefaultBaselinePackage(true);
+                return templateVersionRepository.save(version);
+            }
+
+            // 无 OSS 包：manifest_json 仅为请求快照或 "{}"，与 ZIP 内 manifest 的对齐在后续上传包时完成。
             TemplateVersion version = new TemplateVersion();
             version.setTemplate(template);
             version.setVersion(request.getVersion());
@@ -278,6 +362,7 @@ public class AdminService {
             version.setChecksum(normalizeChecksum(request.getChecksum()));
             version.setManifestJson(manifestJsonToStore);
             version.setStatus("ACTIVE");
+            version.setUsedDefaultBaselinePackage(false);
             return templateVersionRepository.save(version);
         }
 
@@ -288,38 +373,202 @@ public class AdminService {
         }
 
         byte[] packageBytes = downloadFromOss(ossKey);
+        String versionTrim = request.getVersion() != null ? request.getVersion().trim() : "";
+        if (!StringUtils.hasText(versionTrim)) {
+            throw new RuntimeException("version is required");
+        }
 
-        validateTemplatePackage(packageBytes, template.getCode(), request.getVersion());
-        String calculatedChecksum = calculateSHA256(new ByteArrayInputStream(packageBytes));
-        String normalizedChecksum = normalizeChecksum(request.getChecksum());
-        if (normalizedChecksum != null && !normalizedChecksum.equals(calculatedChecksum)) {
-            throw new RuntimeException("checksum mismatch: provided checksum does not match package bytes");
+        // 与默认基线分支一致：重写包内 manifest，使 versionSemver/templateCode 与请求一致，再写入版本专属 OSS key
+        RewriteZipResult rewrittenUpload = rewriteZipManifest(packageBytes, template.getCode(), versionTrim);
+        validateTemplatePackage(rewrittenUpload.getZipBytes(), template.getCode(), versionTrim);
+        // 与 staging 上传时的 checksum 可能不一致：此处已重写 manifest，以最终 ZIP 为准
+        String calculatedChecksum = calculateSHA256(new ByteArrayInputStream(rewrittenUpload.getZipBytes()));
+
+        String finalObjectKey = buildTemplatePackageObjectKey(template.getCode(), versionTrim);
+        try {
+            objectStorageService.putObject(finalObjectKey, rewrittenUpload.getZipBytes(), "application/zip");
+        } catch (ObjectStorageException e) {
+            throw new RuntimeException("failed to upload package to object storage: " + e.getMessage(), e);
         }
 
         String storedUrl = packageUrlIn;
         if (storedUrl == null) {
             try {
                 int minutes = Math.max(1, adminPackageUrlSignExpireMinutes);
-                storedUrl = objectStorageService.signGetUrl(ossKey, Duration.ofMinutes(minutes));
+                storedUrl = objectStorageService.signGetUrl(finalObjectKey, Duration.ofMinutes(minutes));
             } catch (Exception e) {
-                log.warn("[admin] could not sign package_url (objectKey={}): {}", ossKey, e.getMessage());
+                log.warn("[admin] could not sign package_url (objectKey={}): {}", finalObjectKey, e.getMessage());
             }
         }
 
+        String manifestForDb = rewrittenUpload.getManifestJson() != null
+                ? rewrittenUpload.getManifestJson()
+                : manifestJsonToStore;
+
         TemplateVersion version = new TemplateVersion();
         version.setTemplate(template);
-        version.setVersion(request.getVersion());
+        version.setVersion(versionTrim);
         version.setPackageUrl(storedUrl);
-        version.setPackageObjectKey(ossKey);
-        version.setChecksum(normalizedChecksum != null ? normalizedChecksum : calculatedChecksum);
-        version.setManifestJson(manifestJsonToStore);
+        version.setPackageObjectKey(finalObjectKey);
+        version.setChecksum(calculatedChecksum);
+        version.setManifestJson(manifestForDb);
         version.setStatus("ACTIVE");
+        version.setUsedDefaultBaselinePackage(false);
         return templateVersionRepository.save(version);
+    }
+
+    /**
+     * Read manifest.json from template type default baseline package for a template.
+     * Used by admin console as a read-only helper.
+     */
+    @Transactional(readOnly = true)
+    public DefaultBaselineManifestDto getTemplateDefaultBaselineManifest(Long templateId) {
+        Template template = templateRepository.findByIdNotDeleted(templateId)
+                .orElseThrow(() -> new RuntimeException("Template not found"));
+        String designerType = blankToNull(template.getDesignerType());
+        if (designerType == null) {
+            throw new RuntimeException("Template designerType is empty");
+        }
+        TemplateType tt = templateTypeRepository.findByCodeAndNotDeleted(designerType)
+                .orElseThrow(() -> new RuntimeException("Template type not found for designerType: " + designerType));
+        String key = blankToNull(tt.getDefaultPackageObjectKey());
+        if (key == null) {
+            throw new RuntimeException("Template type default package is not configured");
+        }
+
+        byte[] zipBytes = downloadFromOss(key);
+        String manifestJson = extractManifestJsonFromZip(zipBytes);
+
+        DefaultBaselineManifestDto out = new DefaultBaselineManifestDto();
+        out.setTemplateId(templateId);
+        out.setDesignerType(designerType);
+        out.setPackageObjectKey(key);
+        out.setDefaultPackageChecksum(blankToNull(tt.getDefaultPackageChecksum()));
+        out.setManifestJson(manifestJson);
+        return out;
+    }
+
+    private String resolveDefaultPackageObjectKeyForTemplate(Template template) {
+        if (template == null || !StringUtils.hasText(template.getDesignerType())) {
+            return null;
+        }
+        TemplateType tt = templateTypeRepository.findByCodeAndNotDeleted(template.getDesignerType().trim()).orElse(null);
+        if (tt == null) {
+            return null;
+        }
+        String k = tt.getDefaultPackageObjectKey();
+        return StringUtils.hasText(k) ? k.trim() : null;
+    }
+
+    /**
+     * Rewrite manifest.json inside a template package zip:
+     * - templateCode := newTemplateCode
+     * - versionSemver (or legacy version) := newVersionSemver
+     * Keep all other entries untouched.
+     */
+    private RewriteZipResult rewriteZipManifest(byte[] zipBytes, String newTemplateCode, String newVersionSemver) {
+        if (zipBytes == null || zipBytes.length == 0) {
+            throw new RuntimeException("package zip is empty");
+        }
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(zipBytes.length + 1024);
+            String rewrittenManifestJson = null;
+            boolean foundManifest = false;
+
+            try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes));
+                 ZipOutputStream zos = new ZipOutputStream(baos)) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    String name = entry.getName();
+                    if ("manifest.json".equals(name)) {
+                        foundManifest = true;
+                        String text = new String(zis.readAllBytes());
+                        JsonNode node = (text == null || text.isBlank()) ? null : objectMapper.readTree(text);
+                        if (node == null || !node.isObject()) {
+                            throw new RuntimeException("invalid manifest.json: root must be object");
+                        }
+                        // rewrite fields
+                        ((com.fasterxml.jackson.databind.node.ObjectNode) node).put("templateCode", newTemplateCode);
+                        ((com.fasterxml.jackson.databind.node.ObjectNode) node).put("versionSemver", newVersionSemver);
+                        // legacy compatibility field
+                        ((com.fasterxml.jackson.databind.node.ObjectNode) node).put("version", newVersionSemver);
+
+                        rewrittenManifestJson = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(node);
+
+                        ZipEntry out = new ZipEntry("manifest.json");
+                        zos.putNextEntry(out);
+                        zos.write(rewrittenManifestJson.getBytes());
+                        zos.closeEntry();
+                    } else {
+                        ZipEntry out = new ZipEntry(name);
+                        zos.putNextEntry(out);
+                        zos.write(zis.readAllBytes());
+                        zos.closeEntry();
+                    }
+                }
+            }
+            if (!foundManifest) {
+                throw new RuntimeException("invalid package: missing manifest.json");
+            }
+            RewriteZipResult res = new RewriteZipResult();
+            res.setZipBytes(baos.toByteArray());
+            res.setManifestJson(rewrittenManifestJson);
+            return res;
+        } catch (RuntimeException re) {
+            throw re;
+        } catch (Exception e) {
+            throw new RuntimeException("failed to rewrite package manifest: " + e.getMessage(), e);
+        }
+    }
+
+    @Data
+    private static class RewriteZipResult {
+        private byte[] zipBytes;
+        private String manifestJson;
+    }
+
+    private String extractManifestJsonFromZip(byte[] packageBytes) {
+        if (packageBytes == null || packageBytes.length == 0) {
+            throw new RuntimeException("package zip is empty");
+        }
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(packageBytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if ("manifest.json".equals(entry.getName())) {
+                    String text = new String(zis.readAllBytes());
+                    if (!StringUtils.hasText(text)) {
+                        throw new RuntimeException("invalid package: manifest.json is empty");
+                    }
+                    try {
+                        JsonNode node = objectMapper.readTree(text);
+                        return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(node);
+                    } catch (Exception e) {
+                        throw new RuntimeException("invalid manifest.json: " + e.getMessage(), e);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("invalid package zip: " + e.getMessage(), e);
+        }
+        throw new RuntimeException("invalid package: missing manifest.json");
+    }
+
+    @Data
+    public static class DefaultBaselineManifestDto {
+        private Long templateId;
+        private String designerType;
+        private String packageObjectKey;
+        private String defaultPackageChecksum;
+        private String manifestJson;
     }
 
     /**
      * 仅将 ZIP 上传到 OSS（不写 {@link TemplateVersion}）。返回 key + checksum，供随后
      * {@link #createTemplateVersion} 只传 {@code package_object_key}、{@code checksum}（及 version、manifest 等）。
+     * <p>与 {@link #createTemplateVersion} 一致：写入 OSS 前对包内 {@code manifest.json} 执行
+     * {@link #rewriteZipManifest}，使 {@code templateCode}、{@code versionSemver}/{@code version} 与当前模板及请求版本对齐；
+     * 返回的 checksum 为<strong>重写后</strong>字节的 SHA-256（可能与客户端对原 ZIP 计算的校验和不同）。</p>
+     * <p><b>不写库</b>：不读、不写 {@code template_versions.manifest_json}；该行由后续 {@link #createTemplateVersion} 或换包接口更新。</p>
      */
     public PackageUploadResult uploadTemplatePackageZipStaging(Long templateId, String versionSemver, byte[] zipBytes) {
         if (zipBytes == null || zipBytes.length == 0) {
@@ -331,11 +580,12 @@ public class AdminService {
             throw new RuntimeException("version is required");
         }
         String ver = versionSemver.trim();
-        validateTemplatePackage(zipBytes, template.getCode(), ver);
-        String calculatedChecksum = calculateSHA256(new ByteArrayInputStream(zipBytes));
+        RewriteZipResult rewritten = rewriteZipManifest(zipBytes, template.getCode(), ver);
+        validateTemplatePackage(rewritten.getZipBytes(), template.getCode(), ver);
+        String calculatedChecksum = calculateSHA256(new ByteArrayInputStream(rewritten.getZipBytes()));
         String objectKey = buildTemplatePackageObjectKey(template.getCode(), ver);
         try {
-            objectStorageService.putObject(objectKey, zipBytes, "application/zip");
+            objectStorageService.putObject(objectKey, rewritten.getZipBytes(), "application/zip");
         } catch (ObjectStorageException e) {
             throw new RuntimeException("failed to upload package to object storage: " + e.getMessage(), e);
         }
@@ -347,7 +597,10 @@ public class AdminService {
 
     /**
      * 管理端上传模板包 ZIP → OSS，并回写 {@link TemplateVersion} 的 {@code package_object_key}、
-     * {@code package_url}（预签名，失败则仅 key/checksum）、{@code checksum}。
+     * {@code package_url}（预签名，失败则仅 key/checksum）、{@code checksum}；
+     * 必要时回写 {@code manifest_json}（来自重写后的 manifest）。
+     * <p>写入前对包执行 {@link #rewriteZipManifest}，使包内 {@code templateCode}、版本字段与该模板及本版本行一致，
+     * 与 {@link #createTemplateVersion} / {@link #uploadTemplatePackageZipStaging} 行为对齐。</p>
      */
     @Transactional
     public TemplateVersion uploadTemplateVersionPackageZip(Long templateId, Long versionId, byte[] zipBytes) {
@@ -362,12 +615,14 @@ public class AdminService {
             throw new RuntimeException("Template version does not belong to the specified template");
         }
 
-        validateTemplatePackage(zipBytes, template.getCode(), version.getVersion());
-        String calculatedChecksum = calculateSHA256(new ByteArrayInputStream(zipBytes));
-        String objectKey = buildTemplatePackageObjectKey(template.getCode(), version.getVersion());
+        String versionTrim = version.getVersion() != null ? version.getVersion().trim() : "";
+        RewriteZipResult rewritten = rewriteZipManifest(zipBytes, template.getCode(), versionTrim);
+        validateTemplatePackage(rewritten.getZipBytes(), template.getCode(), versionTrim);
+        String calculatedChecksum = calculateSHA256(new ByteArrayInputStream(rewritten.getZipBytes()));
+        String objectKey = buildTemplatePackageObjectKey(template.getCode(), versionTrim);
 
         try {
-            objectStorageService.putObject(objectKey, zipBytes, "application/zip");
+            objectStorageService.putObject(objectKey, rewritten.getZipBytes(), "application/zip");
         } catch (ObjectStorageException e) {
             throw new RuntimeException("failed to upload package to object storage: " + e.getMessage(), e);
         }
@@ -383,6 +638,9 @@ public class AdminService {
         version.setPackageObjectKey(objectKey);
         version.setPackageUrl(signedUrl);
         version.setChecksum(calculatedChecksum);
+        if (rewritten.getManifestJson() != null) {
+            version.setManifestJson(rewritten.getManifestJson());
+        }
         return templateVersionRepository.save(version);
     }
 
@@ -741,6 +999,21 @@ public class AdminService {
         }
     }
 
+    /**
+     * 校验模板 ZIP 结构及 manifest 与期望模板/版本的一致性。
+     * <ul>
+     *   <li>{@code manifest.versionSemver} 或旧字段 {@code version}：<b>若存在且非空</b>，须与 {@code expectedVersion} 相等；若为 null/缺失则不比对。</li>
+     *   <li>{@code templateCode}：若存在须与 {@code expectedTemplateCode} 相等。</li>
+     * </ul>
+     * <p><b>各入口与 {@code templateCode}：</b></p>
+     * <ul>
+     *   <li>{@link #createTemplateVersion}（含默认基线克隆、客户端已传 {@code package_object_key}）：
+     *       先 {@link #rewriteZipManifest} 再调用本方法，包内与 DB 模板编码一致。</li>
+     *   <li>{@link #uploadTemplatePackageZipStaging}、{@link #uploadTemplateVersionPackageZip}：同上，先重写再校验。</li>
+     *   <li>设计器发布等非本类流程：由 {@link TemplateDesignerService} / export 侧保证模板编码，不在此函数内。</li>
+     *   <li>真占位版本（无 OSS 包）不会调用本方法。</li>
+     * </ul>
+     */
     private void validateTemplatePackage(byte[] packageBytes, String expectedTemplateCode, String expectedVersion) {
         Set<String> names = new HashSet<>();
         String manifestText = null;

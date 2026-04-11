@@ -1,6 +1,8 @@
 package com.mg.platform.domain;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.mg.platform.common.BaseEntity;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -53,4 +55,14 @@ public class Template extends BaseEntity {
 
     @Column(name = "deleted_at")
     private LocalDateTime deletedAt;
+
+    /**
+     * 仅 API 序列化：由 {@link #designerType}（模板类型 code）经字典解析得到的
+     * {@link com.mg.platform.service.designer.type.TemplateTypeRegistry} 注册键，与
+     * {@link com.mg.platform.service.TemplateDesignerExportService#exportZip} 一致；不落库。
+     */
+    @Transient
+    @JsonProperty("designerStrategyKey")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String designerStrategyKey;
 }

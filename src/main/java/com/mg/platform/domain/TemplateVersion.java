@@ -1,6 +1,8 @@
 package com.mg.platform.domain;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.mg.platform.common.BaseEntity;
 import jakarta.persistence.*;
 import lombok.Getter;
@@ -39,4 +41,12 @@ public class TemplateVersion extends BaseEntity {
 
     @Column(nullable = false, length = 32)
     private String status = "ACTIVE"; // ACTIVE/ROLLBACK
+
+    /**
+     * 仅 API 序列化：创建版本时是否走了「模板类型默认基线包」克隆分支（不落库）。
+     */
+    @Transient
+    @JsonProperty("usedDefaultBaselinePackage")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean usedDefaultBaselinePackage;
 }

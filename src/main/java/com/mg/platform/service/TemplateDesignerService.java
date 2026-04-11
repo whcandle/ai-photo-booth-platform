@@ -12,6 +12,7 @@ import com.mg.platform.repo.TemplateBuildRepository;
 import com.mg.platform.repo.TemplateDraftAssetRepository;
 import com.mg.platform.repo.TemplateDraftRepository;
 import com.mg.platform.repo.TemplateRepository;
+import com.mg.platform.common.dto.DesignerDraftResumeDto;
 import com.mg.platform.repo.TemplateVersionRepository;
 import com.mg.platform.storage.ObjectStorageException;
 import com.mg.platform.storage.ObjectStorageService;
@@ -30,15 +31,20 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.*;
 import java.net.URI;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.zip.ZipEntry;
@@ -76,6 +82,13 @@ public class TemplateDesignerService {
     @Value("${oss.sign-expire-minutes.designer-preview:60}")
     private int designerPreviewSignExpireMinutes;
 
+    @Value("${oss.template-package-key-prefix:templates}")
+    private String templatePackageKeyPrefix;
+
+    @Value("${oss.sign-expire-minutes.designer-package-url:10080}")
+    private int designerPackageUrlSignExpireMinutes;
+
+    @Transactional(rollbackFor = Exception.class)
     public TemplateDraft createDraft(CreateDraftRequest request) {
         Template template = templateRepository.findByIdNotDeleted(request.getTemplateId())
                 .orElseThrow(() -> new RuntimeException("Template not found"));
@@ -89,6 +102,11 @@ public class TemplateDesignerService {
             }
         }
 
+        Long copyFrom = request.getCopyAssetsFromDraftId();
+        if (copyFrom != null) {
+            assertCopyAssetsSource(copyFrom, template.getId(), baseVersion != null ? baseVersion.getId() : null);
+        }
+
         TemplateDraft draft = new TemplateDraft();
         draft.setTemplate(template);
         draft.setBaseVersion(baseVersion);
@@ -97,12 +115,109 @@ public class TemplateDesignerService {
         draft.setEditorStateJson(request.getEditorStateJson());
         draft.setStatus("DRAFT");
 
-        return draftRepository.save(draft);
+        TemplateDraft saved = draftRepository.save(draft);
+
+        if (copyFrom != null) {
+            try {
+                copyDraftAssetDirectory(copyFrom, saved.getId());
+                String rewritten = rewriteDesignerAssetPathsInJson(saved.getEditorStateJson(), copyFrom, saved.getId());
+                if (rewritten != null && !rewritten.equals(saved.getEditorStateJson())) {
+                    saved.setEditorStateJson(rewritten);
+                    saved = draftRepository.save(saved);
+                }
+            } catch (IOException e) {
+                throw new RuntimeException("Failed to copy draft assets: " + e.getMessage(), e);
+            }
+        }
+
+        return saved;
+    }
+
+    private void assertCopyAssetsSource(Long sourceDraftId, Long templateId, Long baseVersionId) {
+        TemplateDraft src = draftRepository.findById(sourceDraftId)
+                .orElseThrow(() -> new RuntimeException("copyAssetsFromDraftId: source draft not found"));
+        String st = src.getStatus() != null ? src.getStatus().trim() : "";
+        if (!"DRAFT".equalsIgnoreCase(st) && !"PUBLISHED".equalsIgnoreCase(st)) {
+            throw new RuntimeException("copyAssetsFromDraftId: source draft must be DRAFT or PUBLISHED");
+        }
+        if (!src.getTemplate().getId().equals(templateId)) {
+            throw new RuntimeException("copyAssetsFromDraftId: source draft does not belong to template");
+        }
+        if (baseVersionId != null) {
+            if (src.getBaseVersion() == null || !src.getBaseVersion().getId().equals(baseVersionId)) {
+                throw new RuntimeException("copyAssetsFromDraftId: source draft base version mismatch");
+            }
+        }
+    }
+
+    /**
+     * 将 {@code storage/designer/assets/{sourceDraftId}} 下文件复制到 {@code .../{targetDraftId}}，
+     * 供克隆草稿后预览/发布仍能找到本地上传资源。
+     */
+    private void copyDraftAssetDirectory(Long sourceDraftId, Long targetDraftId) throws IOException {
+        Path src = Paths.get(storageBasePath, "assets", sourceDraftId.toString()).normalize();
+        Path dstRoot = Paths.get(storageBasePath, "assets", targetDraftId.toString()).normalize();
+        if (!Files.isDirectory(src)) {
+            return;
+        }
+        Files.walkFileTree(src, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                Path rel = src.relativize(dir);
+                Path targetDir = rel.getNameCount() == 0 ? dstRoot : dstRoot.resolve(rel);
+                Files.createDirectories(targetDir);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Path rel = src.relativize(file);
+                Path targetFile = dstRoot.resolve(rel);
+                Files.createDirectories(targetFile.getParent());
+                Files.copy(file, targetFile, StandardCopyOption.REPLACE_EXISTING);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    /** 将 editorStateJson 字符串中的 /storage/designer/assets/{fromId}/ 替换为 {toId}/ */
+    static String rewriteDesignerAssetPathsInJson(String editorStateJson, Long fromDraftId, Long toDraftId) {
+        if (editorStateJson == null || fromDraftId == null || toDraftId == null) {
+            return editorStateJson;
+        }
+        String from = "/storage/designer/assets/" + fromDraftId + "/";
+        String to = "/storage/designer/assets/" + toDraftId + "/";
+        return editorStateJson.replace(from, to);
     }
 
     public TemplateDraft getDraft(Long id) {
         return draftRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Draft not found"));
+    }
+
+    /**
+     * 按模板 + 基线版本查找最近更新的草稿（默认 status=DRAFT），供设计器恢复未发布编辑。
+     */
+    public Optional<DesignerDraftResumeDto> findLatestDraftByTemplateAndBaseVersion(
+            Long templateId,
+            Long baseVersionId,
+            String status
+    ) {
+        String st = (status == null || status.isBlank()) ? "DRAFT" : status.trim();
+        return draftRepository
+                .findFirstByTemplate_IdAndBaseVersion_IdAndStatusOrderByUpdatedAtDesc(
+                        templateId, baseVersionId, st
+                )
+                .map(draft -> {
+                    TemplateVersion bv = draft.getBaseVersion();
+                    boolean pkg = bv != null && hasBasePackageSource(bv);
+                    return new DesignerDraftResumeDto(
+                            draft.getId(),
+                            draft.getEditorStateJson(),
+                            pkg,
+                            draft.getUpdatedAt()
+                    );
+                });
     }
 
     @Transactional
@@ -206,18 +321,28 @@ public class TemplateDesignerService {
                 baseZipBytes,
                 draft.getEditorStateJson()
         );
-
-        // 写入本地存储，生成 packageUrl
-        Path zipPath = saveZipBytesToStorage(outZipBytes, templateCode, versionSemver);
-        String zipUrl = uploadZipToStorage(zipPath.toString(), templateCode, versionSemver);
-
-        // 计算 SHA256
+        validatePublishedZip(outZipBytes, templateCode, versionSemver);
         String sha256 = calculateSHA256(new ByteArrayInputStream(outZipBytes));
+        String packageObjectKey = buildTemplatePackageObjectKey(templateCode, versionSemver);
+
+        try {
+            objectStorageService.putObject(packageObjectKey, outZipBytes, "application/zip");
+        } catch (ObjectStorageException e) {
+            throw new RuntimeException("failed to upload publish zip to object storage: " + e.getMessage(), e);
+        }
+
+        String zipUrl = null;
+        try {
+            int minutes = Math.max(1, designerPackageUrlSignExpireMinutes);
+            zipUrl = objectStorageService.signGetUrl(packageObjectKey, Duration.ofMinutes(minutes));
+        } catch (Exception e) {
+            log.warn("[designer-publish] could not sign package_url (objectKey={}): {}", packageObjectKey, e.getMessage());
+        }
 
         // 创建 build 记录
         TemplateBuild build = new TemplateBuild();
         build.setDraft(draft);
-        build.setVersionSemver(request.getVersionSemver());
+        build.setVersionSemver(versionSemver);
         build.setOutputZipUrl(zipUrl);
         build.setChecksumSha256(sha256);
         build.setBuildLogJson("{}"); // 可以后续扩展
@@ -227,14 +352,15 @@ public class TemplateDesignerService {
         // 创建 template version（默认为 INACTIVE）
         TemplateVersion version = new TemplateVersion();
         version.setTemplate(draft.getTemplate());
-        version.setVersion(request.getVersionSemver());
+        version.setVersion(versionSemver);
+        version.setPackageObjectKey(packageObjectKey);
         version.setPackageUrl(zipUrl);
         version.setChecksum(sha256);
         JsonNode publishedManifest = DesignerManifestSupport.readManifestJsonFromZip(outZipBytes, objectMapper);
         if (publishedManifest != null) {
             version.setManifestJson(objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(publishedManifest));
         } else {
-            version.setManifestJson(generateManifestJsonForVersion(draft, request.getVersionSemver(), baseZipBytes));
+            version.setManifestJson(generateManifestJsonForVersion(draft, versionSemver, baseZipBytes));
         }
         version.setStatus("INACTIVE");
         version = versionRepository.save(version);
@@ -249,6 +375,29 @@ public class TemplateDesignerService {
         draftRepository.save(draft);
 
         return new PublishResponse(build.getId(), version.getId(), zipUrl, sha256);
+    }
+
+    private String buildTemplatePackageObjectKey(String templateCode, String versionSemver) {
+        String prefix =
+                (templatePackageKeyPrefix == null || templatePackageKeyPrefix.isBlank())
+                        ? "templates"
+                        : templatePackageKeyPrefix.trim();
+        while (prefix.startsWith("/")) {
+            prefix = prefix.substring(1);
+        }
+        while (prefix.endsWith("/")) {
+            prefix = prefix.substring(0, prefix.length() - 1);
+        }
+        String code = sanitizeKeySegment(templateCode);
+        String ver = sanitizeKeySegment(versionSemver);
+        return prefix + "/" + code + "/" + ver + "/package.zip";
+    }
+
+    private static String sanitizeKeySegment(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "unknown";
+        }
+        return raw.replaceAll("[^a-zA-Z0-9._-]", "_");
     }
 
     private String saveFile(MultipartFile file, Long draftId) throws IOException {
@@ -711,6 +860,8 @@ public class TemplateDesignerService {
         private String editorType;
         private String schemaVersion;
         private String editorStateJson;
+        /** 若设置：从该 DRAFT 的资产目录复制到新草稿，并重写 editorStateJson 中的 /storage/designer/assets/{id}/ 路径 */
+        private Long copyAssetsFromDraftId;
     }
 
     @Data
