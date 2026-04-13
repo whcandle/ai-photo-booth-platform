@@ -39,4 +39,22 @@ public class TemplateDraftAdminController {
             return ApiResponse.error(e.getMessage());
         }
     }
+
+    /**
+     * 同模板下指定状态的最新一条草稿行（不按基线版本过滤）。
+     * 克隆时若按「模板+当前基线+ PUBLISHED」查不到（例如发布后快照仍挂旧 base_version_id），可回退到此接口取最近 PUBLISHED。
+     */
+    @GetMapping("/drafts/latest-by-template")
+    public ApiResponse<DesignerDraftResumeDto> listLatestDraftByTemplate(
+            @RequestParam Long templateId,
+            @RequestParam(required = false, defaultValue = "PUBLISHED") String status
+    ) {
+        try {
+            return ApiResponse.success(
+                    designerService.findLatestDraftByTemplateAndStatus(templateId, status).orElse(null)
+            );
+        } catch (Exception e) {
+            return ApiResponse.error(e.getMessage());
+        }
+    }
 }

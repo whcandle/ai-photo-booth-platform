@@ -18,4 +18,7 @@ public interface TemplateDraftRepository extends JpaRepository<TemplateDraft, Lo
             Long baseVersionId,
             String status
     );
+
+    /** 同模板下指定状态的最新一条（不按基线版本过滤），用于克隆时回退到最近 PUBLISHED 快照。 */
+    Optional<TemplateDraft> findFirstByTemplate_IdAndStatusOrderByUpdatedAtDesc(Long templateId, String status);
 }

@@ -144,8 +144,12 @@ public class TemplateDesignerService {
             throw new RuntimeException("copyAssetsFromDraftId: source draft does not belong to template");
         }
         if (baseVersionId != null) {
-            if (src.getBaseVersion() == null || !src.getBaseVersion().getId().equals(baseVersionId)) {
-                throw new RuntimeException("copyAssetsFromDraftId: source draft base version mismatch");
+            Long srcBaseId = src.getBaseVersion() != null ? src.getBaseVersion().getId() : null;
+            if (srcBaseId == null || !srcBaseId.equals(baseVersionId)) {
+                // 已发布快照仍可能指向「发布时的旧基线」；克隆到当前 TemplateVersion 时需允许跨基线复制资源与 JSON
+                if (!"PUBLISHED".equalsIgnoreCase(st)) {
+                    throw new RuntimeException("copyAssetsFromDraftId: source draft base version mismatch");
+                }
             }
         }
     }
@@ -208,16 +212,32 @@ public class TemplateDesignerService {
                 .findFirstByTemplate_IdAndBaseVersion_IdAndStatusOrderByUpdatedAtDesc(
                         templateId, baseVersionId, st
                 )
-                .map(draft -> {
-                    TemplateVersion bv = draft.getBaseVersion();
-                    boolean pkg = bv != null && hasBasePackageSource(bv);
-                    return new DesignerDraftResumeDto(
-                            draft.getId(),
-                            draft.getEditorStateJson(),
-                            pkg,
-                            draft.getUpdatedAt()
-                    );
-                });
+                .map(this::toResumeDto);
+    }
+
+    /**
+     * 同模板、指定状态（如 PUBLISHED）下最近更新的一条，<b>忽略</b> {@code base_version_id}。
+     * 用于 ACTIVE 只读页「克隆到草稿」：发布后旧快照仍指向旧基线 id 时仍能命中。
+     */
+    public Optional<DesignerDraftResumeDto> findLatestDraftByTemplateAndStatus(Long templateId, String status) {
+        if (templateId == null) {
+            return Optional.empty();
+        }
+        String st = (status == null || status.isBlank()) ? "DRAFT" : status.trim();
+        return draftRepository
+                .findFirstByTemplate_IdAndStatusOrderByUpdatedAtDesc(templateId, st)
+                .map(this::toResumeDto);
+    }
+
+    private DesignerDraftResumeDto toResumeDto(TemplateDraft draft) {
+        TemplateVersion bv = draft.getBaseVersion();
+        boolean pkg = bv != null && hasBasePackageSource(bv);
+        return new DesignerDraftResumeDto(
+                draft.getId(),
+                draft.getEditorStateJson(),
+                pkg,
+                draft.getUpdatedAt()
+        );
     }
 
     @Transactional

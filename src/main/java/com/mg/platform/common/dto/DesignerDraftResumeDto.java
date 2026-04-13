@@ -7,7 +7,8 @@ import lombok.NoArgsConstructor;
 import java.time.LocalDateTime;
 
 /**
- * 设计器按模板 + 基线版本查询可恢复草稿（用于前端恢复 editorStateJson / Canvas 等）。
+ * 设计器可恢复草稿摘要：既可按「模板 + 基线版本 + 状态」查询，也可按「模板 + 状态」取最近一条（见
+ * {@link com.mg.platform.web.admin.TemplateDraftAdminController#listLatestDraftByTemplate}）。
  */
 @Data
 @NoArgsConstructor
