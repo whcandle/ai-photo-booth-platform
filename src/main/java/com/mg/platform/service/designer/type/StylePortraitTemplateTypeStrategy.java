@@ -64,6 +64,10 @@ public class StylePortraitTemplateTypeStrategy implements TemplateTypeStrategy {
                     ObjectNode vNode = variantsNode.addObject();
                     vNode.put("name", v.has("name") ? v.get("name").asText() : "");
                     vNode.put("prompt", v.has("prompt") ? v.get("prompt").asText() : "");
+                    String negativePrompt = v.has("negativePrompt") ? v.get("negativePrompt").asText("") : "";
+                    vNode.put("negative_prompt", negativePrompt);
+                    // Backward-compat for downstream consumers still reading camelCase.
+                    vNode.put("negativePrompt", negativePrompt);
 
                     ArrayNode styleImagesNode = vNode.putArray("styleImages");
                     if (v.has("styleImage")) {
@@ -125,6 +129,10 @@ public class StylePortraitTemplateTypeStrategy implements TemplateTypeStrategy {
                     ObjectNode vNode = variantsNode.addObject();
                     vNode.put("name", v.has("name") ? v.get("name").asText() : "");
                     vNode.put("prompt", v.has("prompt") ? v.get("prompt").asText() : "");
+                    String negativePrompt = v.has("negativePrompt") ? v.get("negativePrompt").asText("") : "";
+                    vNode.put("negative_prompt", negativePrompt);
+                    // Backward-compat for downstream consumers still reading camelCase.
+                    vNode.put("negativePrompt", negativePrompt);
 
                     ArrayNode styleImagesNode = vNode.putArray("styleImages");
                     JsonNode styleImagesSource = null;

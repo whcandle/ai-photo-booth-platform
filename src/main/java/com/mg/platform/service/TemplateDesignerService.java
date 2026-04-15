@@ -341,6 +341,7 @@ public class TemplateDesignerService {
                 baseZipBytes,
                 draft.getEditorStateJson()
         );
+        outZipBytes = maybeInjectPreviewImage(outZipBytes, draft);
         validatePublishedZip(outZipBytes, templateCode, versionSemver);
         String sha256 = calculateSHA256(new ByteArrayInputStream(outZipBytes));
         String packageObjectKey = buildTemplatePackageObjectKey(templateCode, versionSemver);
@@ -393,8 +394,49 @@ public class TemplateDesignerService {
         // 更新草稿状态
         draft.setStatus("PUBLISHED");
         draftRepository.save(draft);
+        backfillTemplateCoverUrlFromDraft(draft);
 
         return new PublishResponse(build.getId(), version.getId(), zipUrl, sha256);
+    }
+
+    /**
+     * 发布后将草稿里维护的全局预览图回写到 template.coverUrl，供模板列表直接展示。
+     * 解析失败只记录告警，不中断发布主流程。
+     */
+    private void backfillTemplateCoverUrlFromDraft(TemplateDraft draft) {
+        String previewImage = extractPreviewImageFromEditorStateJson(draft.getEditorStateJson());
+        if (previewImage == null) {
+            return;
+        }
+        Template template = draft.getTemplate();
+        if (template == null) {
+            return;
+        }
+        if (!previewImage.equals(template.getCoverUrl())) {
+            template.setCoverUrl(previewImage);
+            templateRepository.save(template);
+        }
+    }
+
+    /**
+     * 发布前尽量用草稿全局预览图覆盖 ZIP 根目录 preview.jpg。
+     * 失败仅告警，不阻断发布主流程。
+     */
+    private byte[] maybeInjectPreviewImage(byte[] zipBytes, TemplateDraft draft) {
+        String previewRef = extractPreviewImageFromEditorStateJson(draft.getEditorStateJson());
+        if (previewRef == null) {
+            return zipBytes;
+        }
+        byte[] previewBytes = resolvePreviewImageBytes(previewRef);
+        if (previewBytes == null || previewBytes.length == 0) {
+            return zipBytes;
+        }
+        try {
+            return replacePreviewInZip(zipBytes, previewBytes);
+        } catch (Exception e) {
+            log.warn("[designer-publish] replace preview.jpg in zip failed: {}", e.getMessage());
+            return zipBytes;
+        }
     }
 
     private String buildTemplatePackageObjectKey(String templateCode, String versionSemver) {
@@ -592,6 +634,91 @@ public class TemplateDesignerService {
             return null;
         }
         return node.get(field).asText();
+    }
+
+    private String extractPreviewImageFromEditorStateJson(String editorStateJson) {
+        if (editorStateJson == null || editorStateJson.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(editorStateJson);
+            JsonNode value = root.path("formState").path("meta").path("previewImage");
+            if (value.isMissingNode() || value.isNull()) {
+                return null;
+            }
+            String preview = value.asText(null);
+            if (preview == null) {
+                return null;
+            }
+            String trimmed = preview.trim();
+            return trimmed.isEmpty() ? null : trimmed;
+        } catch (Exception e) {
+            log.warn("[designer-publish] parse previewImage from editor_state_json failed: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 支持 /storage/designer/...（本地）与 http(s) URL。
+     * 读取失败返回 null 并记录 warn，不阻断发布。
+     */
+    private byte[] resolvePreviewImageBytes(String previewRef) {
+        String ref = previewRef == null ? null : previewRef.trim();
+        if (ref == null || ref.isEmpty()) {
+            return null;
+        }
+        try {
+            String lower = ref.toLowerCase();
+            if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                ResponseEntity<byte[]> resp = restTemplate.getForEntity(URI.create(ref), byte[].class);
+                if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null || resp.getBody().length == 0) {
+                    log.warn("[designer-publish] previewImage http download failed: status={}", resp.getStatusCode());
+                    return null;
+                }
+                return resp.getBody();
+            }
+            Path path;
+            if (ref.startsWith("/storage/designer/")) {
+                String rel = ref.substring("/storage/designer/".length());
+                path = Paths.get(storageBasePath, rel).normalize();
+            } else {
+                path = Paths.get(ref).normalize();
+            }
+            if (!Files.exists(path) || !Files.isRegularFile(path)) {
+                log.warn("[designer-publish] previewImage file not found: {}", path);
+                return null;
+            }
+            return Files.readAllBytes(path);
+        } catch (Exception e) {
+            log.warn("[designer-publish] resolve previewImage bytes failed: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 覆盖 ZIP 根目录 preview.jpg；若已有 preview.jpg / preview.png，先移除旧条目。
+     */
+    private byte[] replacePreviewInZip(byte[] zipBytes, byte[] previewBytes) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(zipBytes.length + previewBytes.length + 1024);
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes));
+             ZipOutputStream zos = new ZipOutputStream(baos)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                if ("preview.jpg".equalsIgnoreCase(name) || "preview.png".equalsIgnoreCase(name)) {
+                    continue;
+                }
+                ZipEntry out = new ZipEntry(name);
+                zos.putNextEntry(out);
+                zos.write(zis.readAllBytes());
+                zos.closeEntry();
+            }
+            ZipEntry previewEntry = new ZipEntry("preview.jpg");
+            zos.putNextEntry(previewEntry);
+            zos.write(previewBytes);
+            zos.closeEntry();
+        }
+        return baos.toByteArray();
     }
 
     private void validateRulesSchema(String rulesText) {

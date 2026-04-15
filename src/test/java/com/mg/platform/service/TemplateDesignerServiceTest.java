@@ -18,6 +18,7 @@ import com.mg.platform.service.designer.type.TemplateTypeRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -25,17 +26,20 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -144,12 +148,19 @@ class TemplateDesignerServiceTest {
 
     @Test
     void testGenerateRuntimeFilesForDraft_StylePortraitV1() throws Exception {
-        TemplateDraft draft = buildDraft("STYLE_PORTRAIT_V1", "{\"formState\":{\"ai\":{\"variants\":[]}}}");
+        TemplateDraft draft = buildDraft(
+                "STYLE_PORTRAIT_V1",
+                "{\"formState\":{\"ai\":{\"variants\":[{\"name\":\"v1\",\"prompt\":\"main prompt\",\"negativePrompt\":\"bad hands\"}]}}}"
+        );
         Path tempDir = Files.createTempDirectory("designer_runtime_style_");
         try {
             ReflectionTestUtils.invokeMethod(designerService, "generateRuntimeFilesForDraft", draft, tempDir, "1.0.0");
             JsonNode rules = objectMapper.readTree(Files.readString(tempDir.resolve("rules.json")));
             assertEquals("B_IMG2IMG", rules.get("pipelineMode").asText());
+            JsonNode v0 = rules.path("ai").path("variants").get(0);
+            assertNotNull(v0);
+            assertEquals("bad hands", v0.path("negative_prompt").asText());
+            assertEquals("bad hands", v0.path("negativePrompt").asText());
         } finally {
             Files.deleteIfExists(tempDir.resolve("manifest.json"));
             Files.deleteIfExists(tempDir.resolve("rules.json"));
@@ -217,7 +228,10 @@ class TemplateDesignerServiceTest {
 
     @Test
     void testPublishDraft_UploadsToOssAndWritesPackageObjectKey() throws Exception {
-        TemplateDraft draft = buildDraft("STYLE_PORTRAIT_V1", "{\"formState\":{\"ai\":{\"variants\":[]}}}");
+        TemplateDraft draft = buildDraft(
+                "STYLE_PORTRAIT_V1",
+                "{\"formState\":{\"meta\":{\"previewImage\":\"https://cdn.example/preview.jpg\"},\"ai\":{\"variants\":[]}}}"
+        );
         TemplateVersion baseVersion = new TemplateVersion();
         baseVersion.setId(20L);
         baseVersion.setTemplate(draft.getTemplate());
@@ -271,9 +285,207 @@ class TemplateDesignerServiceTest {
         verify(objectStorageService).putObject(eq("templates/tpl_test/1.2.3/package.zip"), eq(outZip), eq("application/zip"));
         verify(buildRepository).save(any(TemplateBuild.class));
         verify(versionRepository).save(any(TemplateVersion.class));
+        ArgumentCaptor<Template> templateCaptor = ArgumentCaptor.forClass(Template.class);
+        verify(templateRepository).save(templateCaptor.capture());
+        assertEquals("https://cdn.example/preview.jpg", templateCaptor.getValue().getCoverUrl());
         assertEquals(101L, resp.getBuildId());
         assertEquals(202L, resp.getVersionId());
         assertEquals("https://signed.example/templates/tpl_test/1.2.3/package.zip", resp.getZipUrl());
+    }
+
+    @Test
+    void testPublishDraft_WithEmptyPreview_DoesNotOverwriteTemplateCover() throws Exception {
+        TemplateDraft draft = buildDraft(
+                "STYLE_PORTRAIT_V1",
+                "{\"formState\":{\"meta\":{\"previewImage\":\"   \"},\"ai\":{\"variants\":[]}}}"
+        );
+        draft.getTemplate().setCoverUrl("https://cdn.example/existing-cover.jpg");
+
+        TemplateVersion baseVersion = new TemplateVersion();
+        baseVersion.setId(20L);
+        baseVersion.setTemplate(draft.getTemplate());
+        baseVersion.setVersion("0.9.0");
+        baseVersion.setPackageObjectKey("templates/tpl_test/0.9.0/package.zip");
+        draft.setBaseVersion(baseVersion);
+
+        TemplateDesignerExportService exportServiceMock = Mockito.mock(TemplateDesignerExportService.class);
+        TemplateDesignerService publishService = new TemplateDesignerService(
+                draftRepository,
+                assetRepository,
+                buildRepository,
+                templateRepository,
+                versionRepository,
+                adminService,
+                objectStorageService,
+                restTemplate,
+                exportServiceMock,
+                Mockito.mock(TemplateTypeRoutingService.class),
+                new TemplateTypeRegistry()
+        );
+        ReflectionTestUtils.setField(publishService, "templatePackageKeyPrefix", "templates");
+        ReflectionTestUtils.setField(publishService, "designerPackageUrlSignExpireMinutes", 60);
+
+        byte[] baseZip = buildValidTemplateZip("tpl_test", "0.9.0");
+        byte[] outZip = buildValidTemplateZip("tpl_test", "1.2.3");
+
+        when(draftRepository.findById(10L)).thenReturn(Optional.of(draft));
+        when(objectStorageService.getObject("templates/tpl_test/0.9.0/package.zip")).thenReturn(baseZip);
+        when(exportServiceMock.exportZip(anyString(), anyString(), anyString(), any(byte[].class), anyString()))
+                .thenReturn(outZip);
+        when(objectStorageService.signGetUrl(eq("templates/tpl_test/1.2.3/package.zip"), any(Duration.class)))
+                .thenReturn("https://signed.example/templates/tpl_test/1.2.3/package.zip");
+        when(buildRepository.save(any(TemplateBuild.class))).thenAnswer(inv -> {
+            TemplateBuild b = inv.getArgument(0);
+            b.setId(101L);
+            return b;
+        });
+        when(versionRepository.save(any(TemplateVersion.class))).thenAnswer(inv -> {
+            TemplateVersion v = inv.getArgument(0);
+            v.setId(202L);
+            return v;
+        });
+
+        TemplateDesignerService.PublishRequest req = new TemplateDesignerService.PublishRequest();
+        req.setVersionSemver("1.2.3");
+        req.setActivate(false);
+
+        publishService.publishDraft(10L, req);
+
+        verify(templateRepository, never()).save(any(Template.class));
+    }
+
+    @Test
+    void testPublishDraft_WithLocalPreview_ReplacesPreviewJpgInUploadedZip() throws Exception {
+        TemplateDraft draft = buildDraft(
+                "STYLE_PORTRAIT_V1",
+                "{\"formState\":{\"meta\":{\"previewImage\":\"/storage/designer/assets/10/preview_upload.jpg\"},\"ai\":{\"variants\":[]}}}"
+        );
+
+        TemplateVersion baseVersion = new TemplateVersion();
+        baseVersion.setId(20L);
+        baseVersion.setTemplate(draft.getTemplate());
+        baseVersion.setVersion("0.9.0");
+        baseVersion.setPackageObjectKey("templates/tpl_test/0.9.0/package.zip");
+        draft.setBaseVersion(baseVersion);
+
+        TemplateDesignerExportService exportServiceMock = Mockito.mock(TemplateDesignerExportService.class);
+        TemplateDesignerService publishService = new TemplateDesignerService(
+                draftRepository,
+                assetRepository,
+                buildRepository,
+                templateRepository,
+                versionRepository,
+                adminService,
+                objectStorageService,
+                restTemplate,
+                exportServiceMock,
+                Mockito.mock(TemplateTypeRoutingService.class),
+                new TemplateTypeRegistry()
+        );
+        ReflectionTestUtils.setField(publishService, "templatePackageKeyPrefix", "templates");
+        ReflectionTestUtils.setField(publishService, "designerPackageUrlSignExpireMinutes", 60);
+
+        Path storageDir = Files.createTempDirectory("designer_preview_storage_");
+        Path previewPath = storageDir.resolve("assets").resolve("10").resolve("preview_upload.jpg");
+        Files.createDirectories(previewPath.getParent());
+        byte[] uploadedPreview = "UPLOADED_PREVIEW".getBytes();
+        Files.write(previewPath, uploadedPreview);
+        ReflectionTestUtils.setField(publishService, "storageBasePath", storageDir.toString());
+
+        byte[] baseZip = buildValidTemplateZip("tpl_test", "0.9.0");
+        byte[] outZip = buildValidTemplateZip("tpl_test", "1.2.3");
+
+        when(draftRepository.findById(10L)).thenReturn(Optional.of(draft));
+        when(objectStorageService.getObject("templates/tpl_test/0.9.0/package.zip")).thenReturn(baseZip);
+        when(exportServiceMock.exportZip(anyString(), anyString(), anyString(), any(byte[].class), anyString()))
+                .thenReturn(outZip);
+        when(objectStorageService.signGetUrl(eq("templates/tpl_test/1.2.3/package.zip"), any(Duration.class)))
+                .thenReturn("https://signed.example/templates/tpl_test/1.2.3/package.zip");
+        when(buildRepository.save(any(TemplateBuild.class))).thenAnswer(inv -> {
+            TemplateBuild b = inv.getArgument(0);
+            b.setId(101L);
+            return b;
+        });
+        when(versionRepository.save(any(TemplateVersion.class))).thenAnswer(inv -> {
+            TemplateVersion v = inv.getArgument(0);
+            v.setId(202L);
+            return v;
+        });
+
+        TemplateDesignerService.PublishRequest req = new TemplateDesignerService.PublishRequest();
+        req.setVersionSemver("1.2.3");
+        req.setActivate(false);
+
+        publishService.publishDraft(10L, req);
+
+        ArgumentCaptor<byte[]> zipCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(objectStorageService).putObject(eq("templates/tpl_test/1.2.3/package.zip"), zipCaptor.capture(), eq("application/zip"));
+        byte[] publishedZip = zipCaptor.getValue();
+        assertArrayEquals(uploadedPreview, readZipEntryBytes(publishedZip, "preview.jpg"));
+    }
+
+    @Test
+    void testPublishDraft_WithUnreadablePreview_KeepsBaselinePreviewInZip() throws Exception {
+        TemplateDraft draft = buildDraft(
+                "STYLE_PORTRAIT_V1",
+                "{\"formState\":{\"meta\":{\"previewImage\":\"/storage/designer/assets/10/missing.jpg\"},\"ai\":{\"variants\":[]}}}"
+        );
+
+        TemplateVersion baseVersion = new TemplateVersion();
+        baseVersion.setId(20L);
+        baseVersion.setTemplate(draft.getTemplate());
+        baseVersion.setVersion("0.9.0");
+        baseVersion.setPackageObjectKey("templates/tpl_test/0.9.0/package.zip");
+        draft.setBaseVersion(baseVersion);
+
+        TemplateDesignerExportService exportServiceMock = Mockito.mock(TemplateDesignerExportService.class);
+        TemplateDesignerService publishService = new TemplateDesignerService(
+                draftRepository,
+                assetRepository,
+                buildRepository,
+                templateRepository,
+                versionRepository,
+                adminService,
+                objectStorageService,
+                restTemplate,
+                exportServiceMock,
+                Mockito.mock(TemplateTypeRoutingService.class),
+                new TemplateTypeRegistry()
+        );
+        ReflectionTestUtils.setField(publishService, "templatePackageKeyPrefix", "templates");
+        ReflectionTestUtils.setField(publishService, "designerPackageUrlSignExpireMinutes", 60);
+        ReflectionTestUtils.setField(publishService, "storageBasePath", Files.createTempDirectory("designer_preview_missing_").toString());
+
+        byte[] baseZip = buildValidTemplateZip("tpl_test", "0.9.0");
+        byte[] outZip = buildValidTemplateZip("tpl_test", "1.2.3");
+
+        when(draftRepository.findById(10L)).thenReturn(Optional.of(draft));
+        when(objectStorageService.getObject("templates/tpl_test/0.9.0/package.zip")).thenReturn(baseZip);
+        when(exportServiceMock.exportZip(anyString(), anyString(), anyString(), any(byte[].class), anyString()))
+                .thenReturn(outZip);
+        when(objectStorageService.signGetUrl(eq("templates/tpl_test/1.2.3/package.zip"), any(Duration.class)))
+                .thenReturn("https://signed.example/templates/tpl_test/1.2.3/package.zip");
+        when(buildRepository.save(any(TemplateBuild.class))).thenAnswer(inv -> {
+            TemplateBuild b = inv.getArgument(0);
+            b.setId(101L);
+            return b;
+        });
+        when(versionRepository.save(any(TemplateVersion.class))).thenAnswer(inv -> {
+            TemplateVersion v = inv.getArgument(0);
+            v.setId(202L);
+            return v;
+        });
+
+        TemplateDesignerService.PublishRequest req = new TemplateDesignerService.PublishRequest();
+        req.setVersionSemver("1.2.3");
+        req.setActivate(false);
+
+        publishService.publishDraft(10L, req);
+
+        ArgumentCaptor<byte[]> zipCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(objectStorageService).putObject(eq("templates/tpl_test/1.2.3/package.zip"), zipCaptor.capture(), eq("application/zip"));
+        byte[] publishedZip = zipCaptor.getValue();
+        assertArrayEquals(readZipEntryBytes(outZip, "preview.jpg"), readZipEntryBytes(publishedZip, "preview.jpg"));
     }
 
     private byte[] buildValidTemplateZip(String templateCode, String versionSemver) throws Exception {
@@ -284,9 +496,23 @@ class TemplateDesignerServiceTest {
             addZipEntry(zos, "rules.json", "{\"steps\":[{\"capability\":\"C_CUTOUT_COMPOSE\"}]}");
             addZipEntry(zos, "flow.json", "{\"nodes\":[]}");
             addZipEntry(zos, "ai.json", "{}");
+            addZipEntry(zos, "preview.jpg", "BASE_PREVIEW_IMAGE");
             addZipEntry(zos, "assets/.keep", "");
         }
         return baos.toByteArray();
+    }
+
+    private byte[] readZipEntryBytes(byte[] zipBytes, String entryName) throws Exception {
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(zipBytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entryName.equals(entry.getName())) {
+                    return zis.readAllBytes();
+                }
+            }
+        }
+        fail("Missing zip entry: " + entryName);
+        return new byte[0];
     }
 
     private void addZipEntry(ZipOutputStream zos, String name, String content) throws Exception {
