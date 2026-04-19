@@ -54,6 +54,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/v1/device/**").permitAll()
                         // AI Resolve API暂时开放
                         .requestMatchers("/api/v1/ai/**").permitAll()
+                        .requestMatchers("/storage/**").permitAll()
                         // RBAC：管理端仅 ADMIN，商家端 ADMIN + MERCHANT_OWNER + MERCHANT_STAFF
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/v1/merchant/**").hasAnyRole("ADMIN", "MERCHANT_OWNER", "MERCHANT_STAFF")

@@ -480,6 +480,13 @@ public class TemplateDesignerService {
         String filename = UUID.randomUUID().toString() + "_" + safeName;
         Path filePath = storageDir.resolve(filename);
         file.transferTo(filePath.toFile());
+        // ./storage/designer resolves against JVM user.dir (Run Configuration working dir), not the git repo path.
+        log.info(
+                "Designer asset saved draftId={} file={} (base-path absolute: {})",
+                draftId,
+                filePath.toAbsolutePath(),
+                Paths.get(storageBasePath).toAbsolutePath()
+        );
 
         return "/storage/designer/assets/" + draftId + "/" + filename;
     }

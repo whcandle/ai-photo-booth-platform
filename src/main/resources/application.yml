@@ -62,7 +62,7 @@ crypto:
 
 designer:
   storage:
-    base-path: ./storage/designer
+    base_path: ./storage/designer
   pipeline:
     url: http://localhost:9002
 
