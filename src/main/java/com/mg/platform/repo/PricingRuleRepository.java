@@ -15,13 +15,13 @@ public interface PricingRuleRepository extends JpaRepository<PricingRule, Long> 
     @Query("""
             select pr from PricingRule pr
             where pr.scope = 'GLOBAL'
-              and pr.itemType = :itemType
+              and pr.templateId = :templateId
               and pr.effectiveFrom <= :now
               and (pr.effectiveTo is null or pr.effectiveTo > :now)
             order by pr.effectiveFrom desc, pr.id desc
             """)
     List<PricingRule> findApplicableGlobalRule(
-            @Param("itemType") String itemType,
+            @Param("templateId") Long templateId,
             @Param("now") LocalDateTime now
     );
 }

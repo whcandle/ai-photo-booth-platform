@@ -18,10 +18,10 @@ public class AdminPricingRuleController {
     public ApiResponse<AdminPricingRuleService.PagedPricingRules> list(
             @RequestParam(defaultValue = "1") Integer pageNum,
             @RequestParam(defaultValue = "10") Integer pageSize,
-            @RequestParam(required = false) String itemType
+            @RequestParam(required = false) Long templateId
     ) {
         try {
-            return ApiResponse.success(pricingRuleService.listRules(pageNum, pageSize, itemType));
+            return ApiResponse.success(pricingRuleService.listRules(pageNum, pageSize, templateId));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

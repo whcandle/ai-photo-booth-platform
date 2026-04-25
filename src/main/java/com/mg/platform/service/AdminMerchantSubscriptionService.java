@@ -140,8 +140,8 @@ public class AdminMerchantSubscriptionService {
         }
         MembershipPlan plan = membershipPlanRepository.findById(planId)
                 .orElseThrow(() -> new RuntimeException("Membership plan not found"));
-        if (!"ACTIVE".equalsIgnoreCase(plan.getStatus())) {
-            throw new RuntimeException("Membership plan is not ACTIVE");
+        if (plan.getStatus() == null || !"active".equalsIgnoreCase(plan.getStatus())) {
+            throw new RuntimeException("Membership plan is not active");
         }
         return plan;
     }

@@ -12,7 +12,7 @@ import lombok.Setter;
 import java.time.LocalDateTime;
 
 /**
- * Global/Merchant pricing configuration for credits consumption.
+ * Global/Merchant template-based pricing configuration for credits consumption.
  *
  * Note: pricing_rules table does not contain updated_at, so this entity does not extend BaseEntity.
  */
@@ -31,8 +31,8 @@ public class PricingRule {
     @Column(name = "merchant_id")
     private Long merchantId; // nullable for GLOBAL
 
-    @Column(name = "item_type", nullable = false, length = 16)
-    private String itemType; // IMAGE / VIDEO
+    @Column(name = "template_id", nullable = false)
+    private Long templateId;
 
     @Column(name = "credits_per_item", nullable = false)
     private Integer creditsPerItem;

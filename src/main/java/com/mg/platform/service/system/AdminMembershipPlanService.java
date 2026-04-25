@@ -44,7 +44,7 @@ public class AdminMembershipPlanService {
                 })
                 .filter(p -> {
                     if (status == null || status.isBlank()) return true;
-                    return status.equals(p.getStatus());
+                    return status.equalsIgnoreCase(p.getStatus());
                 })
                 .filter(p -> durationMonths == null ? true : durationMonths.equals(p.getDurationMonths()))
                 .sorted(Comparator.comparing(MembershipPlan::getId).reversed())
@@ -109,7 +109,7 @@ public class AdminMembershipPlanService {
         plan.setIncludedCredits(includedCredits);
 
         String status = request.getStatus();
-        plan.setStatus(status == null || status.isBlank() ? "ACTIVE" : normalizeStatus(status));
+        plan.setStatus(status == null || status.isBlank() ? "active" : normalizeStatus(status));
 
         plan.setDescription(request.getDescription());
     }
@@ -160,9 +160,9 @@ public class AdminMembershipPlanService {
     }
 
     private String normalizeStatus(String status) {
-        String s = status.trim().toUpperCase();
-        if (!("ACTIVE".equals(s) || "INACTIVE".equals(s))) {
-            throw new RuntimeException("status must be ACTIVE or INACTIVE");
+        String s = status.trim().toLowerCase();
+        if (!("active".equals(s) || "inactive".equals(s))) {
+            throw new RuntimeException("status must be ACTIVE/INACTIVE (or active/inactive)");
         }
         return s;
     }
