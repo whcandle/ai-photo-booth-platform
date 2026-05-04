@@ -4,7 +4,6 @@ import com.mg.platform.common.dto.ApiResponse;
 import com.mg.platform.common.dto.PageResponse;
 import com.mg.platform.domain.Activity;
 import com.mg.platform.domain.Device;
-import com.mg.platform.service.AdminPaymentsService;
 import com.mg.platform.service.MerchantService;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -18,7 +17,8 @@ import java.util.List;
 @RequiredArgsConstructor
 public class MerchantController {
     private final MerchantService merchantService;
-    private final AdminPaymentsService adminPaymentsService;
+    private static final String PAYMENTS_DISABLED_MESSAGE =
+            "Payments is disabled in current migration phase";
 
     /**
      * 分页查询活动列表
@@ -221,18 +221,12 @@ public class MerchantController {
     }
 
     @GetMapping("/payments")
-    public ApiResponse<AdminPaymentsService.PagedPayments> getPayments(
+    public ApiResponse<Void> getPayments(
             @RequestParam(required = false) Long merchantId,
             @RequestParam(required = false, defaultValue = "1") Integer pageNum,
             @RequestParam(required = false, defaultValue = "10") Integer pageSize
     ) {
-        try {
-            return ApiResponse.success(adminPaymentsService.listForMerchantReadonly(merchantId, pageNum, pageSize));
-        } catch (AccessDeniedException e) {
-            throw e;
-        } catch (Exception e) {
-            return ApiResponse.error(e.getMessage());
-        }
+        return ApiResponse.error(PAYMENTS_DISABLED_MESSAGE);
     }
 
     @Data

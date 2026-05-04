@@ -1,13 +1,15 @@
 package com.mg.platform.service;
 
-import com.mg.platform.domain.PointsLedger;
-import com.mg.platform.domain.User;
+import com.mg.platform.domain.LegacyMerchantPointLogRecord;
 import com.mg.platform.repo.MerchantRepository;
-import com.mg.platform.repo.PointsLedgerRepository;
-import com.mg.platform.repo.UserRepository;
+import com.mg.platform.repo.LegacyMerchantPointLogRepository;
 import com.mg.platform.security.PlatformUserDetails;
+import com.mg.platform.web.admin.dto.PointsLedgerView;
 import com.mg.platform.web.admin.dto.AdminPointsAdjustRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,13 +22,11 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class AdminPointsLedgerService {
-    private static final String TYPE_ADJUST = "ADJUST";
-
-    private final PointsLedgerRepository pointsLedgerRepository;
+    private final LegacyMerchantPointLogRepository pointLogRepository;
     private final MerchantRepository merchantRepository;
-    private final UserRepository userRepository;
 
-    public record PagedPointsLedger(List<PointsLedger> records, long total) {}
+    public record PagedPointsLedger(List<LegacyMerchantPointLogRecord> records, long total) {}
+    public record PagedPointsLedgerView(List<PointsLedgerView> records, long total) {}
 
     @Transactional(readOnly = true)
     public PagedPointsLedger listByMerchantId(Long merchantId, Integer pageNum, Integer pageSize) {
@@ -38,15 +38,13 @@ public class AdminPointsLedgerService {
 
         int pn = (pageNum == null || pageNum < 1) ? 1 : pageNum;
         int ps = (pageSize == null || pageSize < 1) ? 10 : pageSize;
-        List<PointsLedger> all = pointsLedgerRepository.findByMerchantIdOrderByIdDesc(merchantId);
-        long total = all.size();
-        int from = Math.min((pn - 1) * ps, all.size());
-        int to = Math.min(from + ps, all.size());
-        return new PagedPointsLedger(all.subList(from, to), total);
+        PageRequest pageable = PageRequest.of(pn - 1, ps, Sort.by(Sort.Direction.DESC, "createTime"));
+        Page<LegacyMerchantPointLogRecord> page = pointLogRepository.findByMerchantId(merchantId, pageable);
+        return new PagedPointsLedger(page.getContent(), page.getTotalElements());
     }
 
     @Transactional
-    public PointsLedger adjustPoints(Long merchantId, AdminPointsAdjustRequest request) {
+    public LegacyMerchantPointLogRecord adjustPoints(Long merchantId, AdminPointsAdjustRequest request) {
         assertAdminOperator();
         if (merchantId == null) {
             throw new RuntimeException("merchantId is required");
@@ -60,16 +58,15 @@ public class AdminPointsLedgerService {
 
         merchantRepository.findById(merchantId).orElseThrow(() -> new RuntimeException("Merchant not found"));
 
-        PointsLedger entry = new PointsLedger();
+        LegacyMerchantPointLogRecord entry = new LegacyMerchantPointLogRecord();
         entry.setMerchantId(merchantId);
-        entry.setType(TYPE_ADJUST);
-        entry.setDelta(request.getDelta());
-        entry.setRefType("ADMIN_MANUAL");
-        entry.setRefId(null);
-        entry.setNote(trimToNull(request.getNote()));
-        entry.setCreatedByUserId(resolveCurrentUserId());
-        entry.setCreatedAt(LocalDateTime.now());
-        return pointsLedgerRepository.save(entry);
+        entry.setAction("ADMIN_ADJUST");
+        entry.setChangeType("adjust");
+        entry.setChangeAmount(request.getDelta());
+        entry.setRelatedId(null);
+        entry.setRemark(trimToNull(request.getNote()));
+        entry.setCreateTime(LocalDateTime.now());
+        return pointLogRepository.save(entry);
     }
 
     private void assertAdminOperator() {
@@ -77,14 +74,6 @@ public class AdminPointsLedgerService {
         if (auth == null || !(auth.getPrincipal() instanceof PlatformUserDetails principal) || !principal.isAdmin()) {
             throw new AccessDeniedException("ADMIN role required");
         }
-    }
-
-    private Long resolveCurrentUserId() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || auth.getName() == null) {
-            return null;
-        }
-        return userRepository.findByEmail(auth.getName()).map(User::getId).orElse(null);
     }
 
     private String trimToNull(String value) {

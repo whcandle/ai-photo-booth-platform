@@ -36,7 +36,7 @@ public class Activity extends BaseEntity {
     @Column(name = "settings_json", columnDefinition = "JSON")
     private String settingsJson;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "created_by_user_id")
-    private User createdBy;
+//    @ManyToOne(fetch = FetchType.LAZY)
+//    @JoinColumn(name = "created_by_user_id")
+//    private User createdBy;
 }

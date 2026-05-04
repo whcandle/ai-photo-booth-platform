@@ -5,8 +5,11 @@ import com.mg.platform.domain.MerchantSubscription;
 import com.mg.platform.service.AdminMerchantSubscriptionService;
 import com.mg.platform.web.admin.dto.AdminMerchantSubscriptionCreateRequest;
 import com.mg.platform.web.admin.dto.AdminMerchantSubscriptionUpdateRequest;
+import com.mg.platform.web.admin.dto.MerchantSubscriptionView;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
@@ -14,22 +17,28 @@ public class AdminMerchantSubscriptionController {
     private final AdminMerchantSubscriptionService adminMerchantSubscriptionService;
 
     @GetMapping("/api/v1/admin/merchants/{merchantId}/subscriptions")
-    public ApiResponse<AdminMerchantSubscriptionService.PagedSubscriptions> listByMerchant(
+    public ApiResponse<AdminMerchantSubscriptionService.PagedSubscriptionsView> listByMerchant(
             @PathVariable Long merchantId,
             @RequestParam(defaultValue = "1") Integer pageNum,
             @RequestParam(defaultValue = "10") Integer pageSize
     ) {
         try {
-            return ApiResponse.success(adminMerchantSubscriptionService.listByMerchantId(merchantId, pageNum, pageSize));
+            AdminMerchantSubscriptionService.PagedSubscriptions page =
+                    adminMerchantSubscriptionService.listByMerchantId(merchantId, pageNum, pageSize);
+            List<MerchantSubscriptionView> records = page.records().stream()
+                    .map(MerchantSubscriptionView::fromEntity)
+                    .toList();
+            return ApiResponse.success(new AdminMerchantSubscriptionService.PagedSubscriptionsView(records, page.total()));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
     }
 
     @GetMapping("/api/v1/admin/subscriptions/{id}")
-    public ApiResponse<MerchantSubscription> getById(@PathVariable Long id) {
+    public ApiResponse<MerchantSubscriptionView> getById(@PathVariable Long id) {
         try {
             return adminMerchantSubscriptionService.getById(id)
+                    .map(MerchantSubscriptionView::fromEntity)
                     .map(ApiResponse::success)
                     .orElseGet(() -> ApiResponse.error("Subscription not found"));
         } catch (Exception e) {
@@ -38,24 +47,26 @@ public class AdminMerchantSubscriptionController {
     }
 
     @PostMapping("/api/v1/admin/merchants/{merchantId}/subscriptions")
-    public ApiResponse<MerchantSubscription> create(
+    public ApiResponse<MerchantSubscriptionView> create(
             @PathVariable Long merchantId,
             @RequestBody AdminMerchantSubscriptionCreateRequest request
     ) {
         try {
-            return ApiResponse.success(adminMerchantSubscriptionService.createForMerchant(merchantId, request));
+            MerchantSubscription created = adminMerchantSubscriptionService.createForMerchant(merchantId, request);
+            return ApiResponse.success(MerchantSubscriptionView.fromEntity(created));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }
     }
 
     @PutMapping("/api/v1/admin/subscriptions/{id}")
-    public ApiResponse<MerchantSubscription> update(
+    public ApiResponse<MerchantSubscriptionView> update(
             @PathVariable Long id,
             @RequestBody AdminMerchantSubscriptionUpdateRequest request
     ) {
         try {
-            return ApiResponse.success(adminMerchantSubscriptionService.updateById(id, request));
+            MerchantSubscription updated = adminMerchantSubscriptionService.updateById(id, request);
+            return ApiResponse.success(MerchantSubscriptionView.fromEntity(updated));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

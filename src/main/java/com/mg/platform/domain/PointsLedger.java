@@ -1,6 +1,9 @@
 package com.mg.platform.domain;
 
+import com.mg.platform.domain.enums.PointsLedgerType;
+import com.mg.platform.persistence.converter.PointsLedgerTypeConverter;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -29,8 +32,9 @@ public class PointsLedger {
     @Column(name = "merchant_id", nullable = false)
     private Long merchantId;
 
+    @Convert(converter = PointsLedgerTypeConverter.class)
     @Column(nullable = false, length = 32)
-    private String type; // CREDIT_GRANT / CREDIT_PURCHASE / CONSUME_IMAGE / CONSUME_VIDEO / ADJUST
+    private PointsLedgerType type;
 
     @Column(nullable = false)
     private Integer delta;

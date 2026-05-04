@@ -1,11 +1,14 @@
 package com.mg.platform.service;
 
+import com.mg.platform.common.enums.LegacyEnumMapper;
 import com.mg.platform.domain.MembershipPlan;
 import com.mg.platform.domain.Merchant;
 import com.mg.platform.domain.MerchantSubscription;
+import com.mg.platform.domain.enums.MerchantSubscriptionStatus;
 import com.mg.platform.repo.MembershipPlanRepository;
 import com.mg.platform.repo.MerchantRepository;
 import com.mg.platform.repo.MerchantSubscriptionRepository;
+import com.mg.platform.web.admin.dto.MerchantSubscriptionView;
 import com.mg.platform.web.admin.dto.AdminMerchantSubscriptionCreateRequest;
 import com.mg.platform.web.admin.dto.AdminMerchantSubscriptionUpdateRequest;
 import lombok.RequiredArgsConstructor;
@@ -14,18 +17,16 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
 public class AdminMerchantSubscriptionService {
-    private static final Set<String> ALLOWED_STATUS = Set.of("ACTIVE", "CANCELED", "EXPIRED", "TRIALING");
-
     private final MerchantSubscriptionRepository merchantSubscriptionRepository;
     private final MerchantRepository merchantRepository;
     private final MembershipPlanRepository membershipPlanRepository;
 
     public record PagedSubscriptions(List<MerchantSubscription> records, long total) {}
+    public record PagedSubscriptionsView(List<MerchantSubscriptionView> records, long total) {}
 
     @Transactional(readOnly = true)
     public PagedSubscriptions listByMerchantId(Long merchantId, Integer pageNum, Integer pageSize) {
@@ -129,7 +130,7 @@ public class AdminMerchantSubscriptionService {
         }
         subscription.setStartAt(request.getStartAt());
         subscription.setEndAt(request.getEndAt());
-        subscription.setStatus(normalizeStatus(request.getStatus() == null ? "ACTIVE" : request.getStatus()));
+        subscription.setStatus(normalizeStatus(request.getStatus() == null ? MerchantSubscriptionStatus.ACTIVE.name() : request.getStatus()));
         subscription.setAutoRenew(Boolean.TRUE.equals(request.getAutoRenew()));
         subscription.setTrialEndAt(request.getTrialEndAt());
     }
@@ -146,15 +147,15 @@ public class AdminMerchantSubscriptionService {
         return plan;
     }
 
-    private String normalizeStatus(String status) {
+    private MerchantSubscriptionStatus normalizeStatus(String status) {
         if (status == null || status.isBlank()) {
             throw new RuntimeException("status is required");
         }
-        String normalized = status.trim().toUpperCase();
-        if (!ALLOWED_STATUS.contains(normalized)) {
+        try {
+            return LegacyEnumMapper.fromNameOrCode(MerchantSubscriptionStatus.class, status);
+        } catch (IllegalArgumentException e) {
             throw new RuntimeException("status must be ACTIVE/CANCELED/EXPIRED/TRIALING");
         }
-        return normalized;
     }
 }
 

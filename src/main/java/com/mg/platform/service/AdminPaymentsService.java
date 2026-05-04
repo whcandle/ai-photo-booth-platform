@@ -1,13 +1,17 @@
 package com.mg.platform.service;
 
-import com.mg.platform.domain.Payments;
+import com.mg.platform.domain.SysBillRecord;
 import com.mg.platform.repo.MerchantRepository;
 import com.mg.platform.repo.MerchantSubscriptionRepository;
-import com.mg.platform.repo.PaymentsRepository;
 import com.mg.platform.repo.PointsLedgerRepository;
+import com.mg.platform.repo.SysBillRepository;
 import com.mg.platform.security.PlatformUserDetails;
+import com.mg.platform.web.admin.dto.PaymentView;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,16 +24,17 @@ import java.util.Optional;
 @Service
 @RequiredArgsConstructor
 public class AdminPaymentsService {
-    private final PaymentsRepository paymentsRepository;
+    private final SysBillRepository sysBillRepository;
     private final MerchantRepository merchantRepository;
     private final MerchantSubscriptionRepository merchantSubscriptionRepository;
     private final PointsLedgerRepository pointsLedgerRepository;
 
-    public record PagedPayments(List<Payments> records, long total) {}
+    public record PagedPayments(List<SysBillRecord> records, long total) {}
+    public record PagedPaymentsView(List<PaymentView> records, long total) {}
 
     @Data
     public static class PaymentDetailDto {
-        private Payments payment;
+        private SysBillRecord bill;
         private Long subscriptionCount;
         private Long pointsLedgerCount;
     }
@@ -43,11 +48,9 @@ public class AdminPaymentsService {
 
         int pn = (pageNum == null || pageNum < 1) ? 1 : pageNum;
         int ps = (pageSize == null || pageSize < 1) ? 10 : pageSize;
-        List<Payments> all = paymentsRepository.findByMerchantIdOrderByIdDesc(merchantId);
-        long total = all.size();
-        int from = Math.min((pn - 1) * ps, all.size());
-        int to = Math.min(from + ps, all.size());
-        return new PagedPayments(all.subList(from, to), total);
+        PageRequest pageable = PageRequest.of(pn - 1, ps, Sort.by(Sort.Direction.DESC, "createTime"));
+        Page<SysBillRecord> page = sysBillRepository.findByMerchantId(merchantId, pageable);
+        return new PagedPayments(page.getContent(), page.getTotalElements());
     }
 
     @Transactional(readOnly = true)
@@ -55,11 +58,11 @@ public class AdminPaymentsService {
         if (id == null) {
             return Optional.empty();
         }
-        return paymentsRepository.findById(id).map(payment -> {
+        return sysBillRepository.findById(id).map(bill -> {
             PaymentDetailDto dto = new PaymentDetailDto();
-            dto.setPayment(payment);
-            dto.setSubscriptionCount(merchantSubscriptionRepository.countByMerchantId(payment.getMerchantId()));
-            dto.setPointsLedgerCount(pointsLedgerRepository.countByMerchantId(payment.getMerchantId()));
+            dto.setBill(bill);
+            dto.setSubscriptionCount(merchantSubscriptionRepository.countByMerchantId(bill.getMerchantId()));
+            dto.setPointsLedgerCount(pointsLedgerRepository.countByMerchantId(bill.getMerchantId()));
             return dto;
         });
     }
