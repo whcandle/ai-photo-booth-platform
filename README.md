@@ -2,6 +2,8 @@
 
 Spring Boot 平台后端服务，提供商家端、管理端和设备端 API。
 
+**技术总览（架构、模块、迁移、配置）**：[PLATFORM_CODE_SUMMARY.md](./PLATFORM_CODE_SUMMARY.md)。模板设计器专文：[TEMPLATE_DESIGNER_SPEC_CN.md](./TEMPLATE_DESIGNER_SPEC_CN.md)。
+
 ## 技术栈
 
 - Spring Boot 3.3.2
@@ -35,7 +37,7 @@ mvn spring-boot:run
 
 或者使用 IDE 运行 `PlatformApplication.java`
 
-4. 应用将在 `http://localhost:8080` 启动
+4. 应用端口以 **`src/main/resources/application.yml`** 中 `server.port` 为准（当前仓库默认多为 **8089**；若与本地文档不一致，以 yml 为准）
 
 ## 默认账号
 

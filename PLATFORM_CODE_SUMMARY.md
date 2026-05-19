@@ -1,10 +1,26 @@
 # AI Photo Booth Platform 平台代码总结
 
+本文是 **ai-photo-booth-platform** 的技术总览（架构、模块、数据与安全），便于 onboarding 与排障。细节规格见文末 **文档索引**；具体接口以 Swagger 与源码为准。
+
 ## 项目概述
 
 **项目名称**: ai-photo-booth-platform  
 **项目类型**: Spring Boot 后端平台服务  
-**主要功能**: 为 AI 照片亭系统提供商家端、管理端和设备端的统一后端服务，包括模板管理、活动管理、设备管理、AI 提供商路由等核心功能。
+**主要功能**: 为 AI 照片亭提供 **管理端（Admin）**、**商家端（Merchant）**、**设备端（Device）** 与 **AI 解析（Resolve）** 等 API；涵盖模板与版本（含类型字典、设计器草稿/发布、包上传与 OSS）、活动与设备绑定、JWT 与设备 Token、模型提供商与路由策略、系统 RBAC、会员/计价/订单/账单/提现等扩展能力。
+
+**典型上下游**: 管理后台 **ai-photo-booth-web-console**；现场设备 / Booth 经 Device API 拉活动与模板包；**image-pipeline** 参与设计器预览等（见设计器专文）。
+
+---
+
+## 文档索引
+
+| 文档 | 说明 |
+|------|------|
+| [TEMPLATE_DESIGNER_SPEC_CN.md](./TEMPLATE_DESIGNER_SPEC_CN.md) | 模板设计器：Draft / Preview / Publish、`designerStrategyKey`、`TemplateDraftAdminController`、与 image-pipeline 集成 |
+| [README.md](./README.md) | 仓库简介与启动要点 |
+| [STARTUP.md](./STARTUP.md) | 数据库、密码哈希、前后端联调启动顺序 |
+| [docs/](./docs/) | 财务迁移、灰度、运维 runbook 等专题 |
+| [ADMIN_CRUD_API_DOC.md](./ADMIN_CRUD_API_DOC.md) | 管理端 CRUD 与测试说明（若与当前代码有出入以代码为准） |
 
 ---
 
@@ -30,66 +46,37 @@
 - Lombok
 - Jackson
 - SpringDoc OpenAPI
+- 大文件上传：`spring.servlet.multipart`（模板 ZIP、设计器资产等，上限见 `application.yml`）
+- 设计器调 pipeline：`RestTemplate`（如 `RestTemplateConfig`）
 
 ---
 
 ## 项目架构
 
-### 目录结构
+### 目录结构（按职责，非全量文件）
+
 ```
 src/main/java/com/mg/platform/
-├── common/              # 公共组件
-│   ├── BaseEntity.java          # 基础实体类（id, createdAt, updatedAt）
-│   ├── dto/                     # 数据传输对象
-│   ├── exception/               # 自定义异常
-│   └── util/                    # 工具类
-├── config/              # 配置类
-│   ├── SecurityConfig.java      # Spring Security 配置
-│   ├── JwtAuthenticationFilter.java  # JWT 认证过滤器
-│   ├── JpaConfig.java           # JPA 配置
-│   └── OpenApiConfig.java       # Swagger 配置
-├── domain/              # 实体类（JPA Entity）
-│   ├── User.java                # 用户
-│   ├── Merchant.java            # 商家
-│   ├── Device.java              # 设备
-│   ├── Activity.java            # 活动
-│   ├── Template.java            # 模板
-│   ├── TemplateVersion.java     # 模板版本
-│   ├── ActivityTemplate.java    # 活动-模板关联
-│   ├── DeviceActivityAssignment.java  # 设备-活动关联
-│   ├── AiJob.java               # AI 任务
-│   ├── ModelProvider.java       # AI 模型提供商
-│   ├── ProviderCapability.java # 提供商能力
-│   ├── ProviderApiKey.java     # 提供商 API Key
-│   └── CapabilityRoutingPolicy.java  # 路由策略
-├── repo/                # 数据访问层（Repository）
-│   └── [13个Repository接口]
-├── service/             # 业务逻辑层
-│   ├── AuthService.java         # 认证服务
-│   ├── AdminService.java        # 管理端服务（模板管理）
-│   ├── MerchantService.java    # 商家端服务（活动/设备管理）
-│   ├── DeviceService.java       # 设备端服务
-│   ├── ResolveService.java      # AI 提供商解析服务
-│   ├── ProviderAdminService.java     # 提供商管理服务
-│   └── RoutingPolicyAdminService.java # 路由策略管理服务
-├── web/                 # 控制器层（REST API）
-│   ├── auth/
-│   │   └── AuthController.java        # 认证 API
-│   ├── admin/
-│   │   ├── AdminController.java       # 管理端 API（模板）
-│   │   ├── ProviderAdminController.java    # 提供商管理 API
-│   │   └── RoutingPolicyAdminController.java # 路由策略管理 API
-│   ├── merchant/
-│   │   └── MerchantController.java     # 商家端 API
-│   ├── device/
-│   │   └── DeviceController.java      # 设备端 API
-│   └── ai/
-│       └── ResolveController.java      # AI 解析 API
-└── util/                # 工具类
-    ├── EncryptApiKeyTool.java   # API Key 加密工具
-    ├── PasswordGenerator.java   # 密码生成工具
-    └── SimpleEncryptTool.java   # 简单加密工具
+├── common/                 # BaseEntity、统一 ApiResponse、DTO、异常、工具
+├── config/                 # Security、JWT 过滤器、JPA、OpenAPI、RestTemplate、OSS 等
+├── domain/                 # JPA 实体（模板/版本/草稿/类型、活动/设备、提供商、系统 RBAC、财务域等）
+├── repo/                   # Spring Data Repository
+├── service/                # 业务服务
+│   ├── designer/           # 模板类型注册、设计器导出策略等
+│   ├── TemplateDesignerService.java / TemplateDesignerExportService.java …
+│   └── …                   # AdminService、MerchantService、DeviceService、ResolveService、财务相关 Service 等
+├── web/
+│   ├── auth/               # AuthController
+│   ├── admin/              # 模板、设计器、模板类型、设备、商家、提供商/路由、财务、系统管理 …
+│   ├── admin/system/       # 系统用户、角色、菜单、权限、会员包、计价规则
+│   ├── merchant/           # MerchantController（活动、设备等）
+│   ├── device/             # DeviceController（握手、心跳、活动与模板列表）
+│   ├── ai/                 # ResolveController
+│   └── finance/            # 如 TieredPriceController（财务/计价相关 API）
+└── util/                   # 密码生成、API Key 加解密工具等
 ```
+
+**控制器清单（`web` 包）**：`AuthController`、`AdminController`、`AdminTemplateTypeController`、`TemplateDesignerController`、`TemplateDraftAdminController`、`ProviderAdminController`、`RoutingPolicyAdminController`、`AdminDeviceController`、`AdminMerchantController`、财务与订单/提现/积分/支付相关 Admin*Controller、`AdminCustomRequirementController`、`MerchantController`、`DeviceController`、`ResolveController`，以及 `admin/system/*Controller`、`finance/TieredPriceController` 等（以 `web` 目录为准）。
 
 ---
 
@@ -110,10 +97,13 @@ src/main/java/com/mg/platform/
 #### API
 - `POST /api/v1/auth/login` - 用户登录
 
-#### 安全配置
-- 公开接口：`/api/v1/auth/**`, `/api/v1/device/**`, `/api/v1/ai/**`
-- 管理端：需要 `ADMIN` 角色
-- 商家端：需要 `ADMIN` 或 `MERCHANT_OWNER` 角色
+#### 安全配置（节选）
+- 公开接口：`/api/v1/auth/**`、`/swagger-ui/**`、`/v3/api-docs/**`、静态模板包 **`/packages/**`**
+- **设备端**：`/api/v1/device/**` 当前整体 `permitAll`；具体接口在 Service 层校验 `deviceCode+secret` 或 **Bearer 设备 JWT**（详见 `SecurityConfig` 内注释与演进建议）
+- **AI Resolve**：`/api/v1/ai/**` 当前开放（按需收口）
+- **本地/静态设计器与构建产物**：`/storage/**` 公开读取（生产需结合网关鉴权或签名 URL 策略）
+- 管理端：`/api/v1/admin/**` → `ADMIN`
+- 商家端：`/api/v1/merchant/**` → `ADMIN` / `MERCHANT_OWNER` / `MERCHANT_STAFF`
 
 ---
 
@@ -129,6 +119,7 @@ src/main/java/com/mg/platform/
 - **Template**: 模板主表
   - code, name, description
   - type (IMAGE/VIDEO)
+  - **designer_type**：对应 `template_types.code`；详情 API 额外返回瞬态 **designerStrategyKey**（与导出/设计器策略一致）
   - modelProvider, modelName
   - paramsSchemaJson, contentJson
   - coverUrl
@@ -137,21 +128,27 @@ src/main/java/com/mg/platform/
 - **TemplateVersion**: 模板版本
   - templateId (FK)
   - versionSemver (语义化版本号)
-  - packageUrl (模板包下载地址)
+  - packageUrl（模板包下载地址，可与 OSS 签名配合）
+  - **package_object_key**（对象存储上的包键，与直链 URL 二选一或并存，见实现）
+  - manifestJson 等
   - status (ACTIVE/INACTIVE)
   - 每个模板只能有一个 ACTIVE 版本
 
-#### API
-- `GET /api/v1/admin/templates` - 获取模板列表（支持 includeDeleted）
-- `GET /api/v1/admin/templates/{id}` - 获取模板详情
-- `POST /api/v1/admin/templates` - 创建模板
-- `POST /api/v1/admin/templates/{id}/delete` - 软删除模板
-- `POST /api/v1/admin/templates/{id}/restore` - 恢复模板
-- `GET /api/v1/admin/templates/{templateId}/versions` - 获取版本列表
+#### API（管理端，节选）
+- `GET /api/v1/admin/templates` - 模板列表；**不传 page/size** 时全量；传入则分页并返回轻量 DTO（含 ACTIVE 版本摘要）。支持 `search`、`type`、`designerType`、`status`、`sortBy`、`sortDir` 等
+- `GET /api/v1/admin/templates/{id}` - 模板详情（含 **designerStrategyKey**）
+- `POST /api/v1/admin/templates` - 创建模板（含 **designerType**）
+- `POST /api/v1/admin/templates/{id}/delete` - 软删除
+- `POST /api/v1/admin/templates/{id}/restore` - 恢复
+- `GET /api/v1/admin/templates/{templateId}/versions` - 版本列表
 - `POST /api/v1/admin/templates/{templateId}/versions` - 创建版本
 - `PUT /api/v1/admin/templates/{templateId}/versions/{versionId}` - 更新版本
 - `DELETE /api/v1/admin/templates/{templateId}/versions/{versionId}` - 删除版本
 - `POST /api/v1/admin/templates/{templateId}/versions/{versionId}/activate` - 激活版本
+- `POST /api/v1/admin/templates/{templateId}/package-upload` - **multipart** 上传 ZIP 至对象存储/暂存，返回 `packageObjectKey` / checksum 等，再与创建版本配合
+- `POST /api/v1/admin/templates/{templateId}/versions/{versionId}/package-zip` - 为已有版本绑定/上传包（视实现）
+- `GET /api/v1/admin/templates/{templateId}/default-baseline-manifest` - 按模板类型读取默认基线 manifest（设计器/Console 使用）
+- `POST /api/v1/admin/maintenance/backfill-template-version-package-object-keys` - 维护用回填（可选）
 
 ---
 
@@ -376,6 +373,61 @@ src/main/java/com/mg/platform/
 
 ---
 
+### 7. 模板类型（Template Types）
+
+#### 功能
+- 维护 **`template_types`** 业务字典：`code`、`name`、`strategy_key`（与 **`TemplateDesignerExportService`** / **`TemplateTypeRegistry`** 对齐）、`designer_schema_key`、启用状态、排序、默认基线包（OSS key / checksum）等。
+- 创建模板时的 **designerType** 下拉数据来源于此（Console 仅展示 `enabled=true` 的类型）。
+
+#### API（管理端）
+- `AdminTemplateTypeController`：`/api/v1/admin/template-types` 下的列表与 CRUD（具体动词与路径以源码/Swagger 为准）。
+
+---
+
+### 8. 模板设计器（Template Designer）
+
+#### 功能
+- 草稿 **`template_drafts`**、资产 **`template_draft_assets`**、构建记录 **`template_builds`**。
+- **Save / Preview / Publish**；预览通过 **`TemplateDesignerService`** 合并 ZIP 并调用 **image-pipeline**。
+- 草稿查询：`TemplateDraftAdminController` 提供按「模板 + 基线版本」与「仅模板」的 **GET** 接口，支撑 Console 恢复与只读克隆。
+
+#### API 前缀
+- `/api/v1/admin/designer/**`（`TemplateDesignerController` + `TemplateDraftAdminController`）
+
+#### 详细说明
+- 见专文 **[TEMPLATE_DESIGNER_SPEC_CN.md](./TEMPLATE_DESIGNER_SPEC_CN.md)**。
+
+---
+
+### 9. 对象存储与静态资源
+
+#### 功能
+- **`object-storage.type`**：`none`（本地/默认）或 **`oss`**（阿里云 OSS 等，见 `ObjectStorageService` 实现与配置）。
+- 管理端模板包上传、设计器构建 ZIP、预览包等可写入对象存储；设备端下载 URL 常由 **签名 GET** 暴露短 TTL 链接（与设计器预览配置相关）。
+- **`/storage/**`**：Security 中 `permitAll`，用于本地存储目录映射的设计器资产与构建产物（生产建议收口）。
+- **`/packages/**`**：静态模板包目录映射，便于开发或内网分发。
+
+---
+
+### 10. 系统管理（System RBAC）
+
+#### 功能
+- 系统用户、角色、菜单、权限；会员包（`sys_member_package`）、计价规则等（Flyway **V12+**）。
+- 控制器位于 **`web/admin/system/`** 下，如 `AdminSystemUserController`、`AdminSystemRoleController`、`AdminSystemMenuController`、`AdminSystemPermissionController`、`AdminMembershipPlanController`、`AdminPricingRuleController`。
+
+---
+
+### 11. 财务与商业化（摘要）
+
+#### 功能
+- 订单、账单、积分流水、支付、提现、商家订阅、阶梯价、自定义需求等（多份 Flyway 与 `docs/` 下迁移/切流文档）。
+- 管理端控制器示例：`AdminOrderController`、`AdminPaymentsController`、`AdminPointsLedgerController`、`AdminWithdrawController`、`AdminMerchantSubscriptionController`、`AdminCustomRequirementController`；计价相关含 **`web/finance/TieredPriceController`**。
+
+#### 运维与迁移
+- 详见 **`docs/finance-*.md`**、**`docs/request-*.md`**、**`docs/operations/`** 等。
+
+---
+
 ## 数据模型
 
 ### 核心表结构
@@ -385,8 +437,10 @@ src/main/java/com/mg/platform/
 - `merchants` - 商家表
 
 #### 模板系统
-- `templates` - 模板主表（支持软删除）
-- `template_versions` - 模板版本表
+- `templates` - 模板主表（支持软删除、`designer_type`）
+- `template_types` - 模板业务类型字典（`strategy_key`、`designer_schema_key`、默认基线包等）
+- `template_versions` - 模板版本表（`package_url`、`package_object_key`、`manifest_json` 等）
+- `template_drafts` / `template_draft_assets` / `template_builds` - 设计器草稿与发布构建
 - `activity_templates` - 活动-模板版本关联表
 
 #### 活动和设备
@@ -400,12 +454,14 @@ src/main/java/com/mg/platform/
 - `provider_api_keys` - 提供商 API Key 表（加密存储）
 - `capability_routing_policies` - 路由策略表
 
+#### 系统与商业化（摘要，以 Flyway 为准）
+- 系统用户/角色/菜单/权限（约 **V12** 起）
+- 会员包、计价规则（**V13–V23** 等迭代）
+- 订单、账单、积分、支付、提现、商家订阅、阶梯价、自定义需求等（**V24–V32+**）
+- 历史表名如 `membership_plans` 可能已被 `sys_member_package` 等替换，部署时以当前迁移版本为准
+
 #### 其他
 - `ai_jobs` - AI 任务表
-- `membership_plans` - 会员计划表
-- `merchant_subscriptions` - 商家订阅表
-- `payments` - 支付表
-- `points_ledger` - 积分账本表
 
 ### 关系图
 ```
@@ -413,6 +469,7 @@ merchants (1) ──< (N) users
 merchants (1) ──< (N) activities
 merchants (1) ──< (N) devices
 activities (1) ──< (N) activity_templates ──> (N) template_versions ──> (1) templates
+templates (N) ──> (1) template_types   # designer_type 对应 template_types.code
 devices (1) ──< (N) device_activity_assignments ──> (N) activities
 model_providers (1) ──< (N) provider_capabilities
 model_providers (1) ──< (N) provider_api_keys
@@ -427,6 +484,7 @@ merchants (1) ──< (N) capability_routing_policies
 - JWT Token 认证
 - 基于角色的访问控制（RBAC）
 - 设备专用 Token（通过握手获取）
+- 静态与本地文件：**`/packages/**`**、**`/storage/**`** 在 `SecurityConfig` 中为匿名可读（生产环境应评估是否改为鉴权或签名 URL）
 
 ### 2. API Key 安全
 - API Key 使用 AES-128 加密存储
@@ -448,14 +506,21 @@ merchants (1) ──< (N) capability_routing_policies
 ## 数据库迁移
 
 ### Flyway 迁移文件
-- `V1__core.sql` - 核心表结构
-- `V2__seed.sql` - 初始种子数据
-- `V3__indexes.sql` - 索引和约束
-- `V4__activity_templates_bind_template_version.sql` - 活动模板绑定模板版本
-- `V5__add_device_secret.sql` - 添加设备密钥字段
-- `V6__provider_capabilities_and_routing_policies.sql` - AI 提供商能力表
-- `V7__templates_soft_delete.sql` - 模板软删除
-- `V8__provider_capabilities_input_constraints.sql` - 提供商能力输入约束
+
+迁移脚本位于 **`src/main/resources/db/migration/`**，版本号持续演进（当前仓库已含 **V32+** 等）。主题概览：
+
+| 阶段 | 主题示例 |
+|------|----------|
+| V1–V3 | 核心表、种子、索引 |
+| V4–V5 | 活动绑定模板版本、设备 secret |
+| V6–V8 | 提供商能力、路由策略、模板软删除、能力输入约束 |
+| V9–V11 | `designer_type`、设计器草稿三张表、版本 `package_object_key` |
+| V12–V15 | 系统 RBAC、会员/计价菜单与字段 |
+| V17–V20 | `template_types`、默认基线包与 checksum 调整 |
+| V21–V23 | 会员包/计价规则表演进 |
+| V24–V32+ | 订单、账单、提现、财务兼容与索引加固、阶梯价、自定义需求等 |
+
+完整列表与 DDL 以目录内 SQL 为准，勿依赖本文档中的旧版「仅列 V1–V8」清单。
 
 ### 数据库配置
 - 数据库名：`ai_photo_booth`
@@ -500,14 +565,18 @@ merchants (1) ──< (N) capability_routing_policies
 
 ## 配置说明
 
-### application.yml 主要配置
+### application.yml 主要配置（示例，生产用环境变量覆盖）
 
 ```yaml
 spring:
+  servlet:
+    multipart:
+      max-file-size: 128MB
+      max-request-size: 128MB
   datasource:
     url: jdbc:mysql://localhost:3306/ai_photo_booth
     username: root
-    password: 1
+    password: <secret>
   jpa:
     hibernate:
       ddl-auto: validate
@@ -516,16 +585,34 @@ spring:
     locations: classpath:db/migration
 
 server:
-  port: 8089
+  port: 8089   # 默认端口以仓库 application.yml 为准；README 中 8080 可能为旧说明
 
 jwt:
-  secret: your-secret-key-change-this-in-production-min-256-bits
-  expiration: 86400000  # 24 hours
+  secret: <min-256-bits>
+  expiration: 86400000
 
 crypto:
   api-key:
-    secret: default-secret-key-16  # 生产环境必须修改
+    secret: <16-bytes-for-AES-128>
+
+designer:
+  storage:
+    base_path: ./storage/designer
+  pipeline:
+    url: ${PIPELINE_URL:http://localhost:9002}
+
+object-storage:
+  type: ${OBJECT_STORAGE_TYPE:none}   # none | oss
+
+oss:
+  endpoint: ${OSS_ENDPOINT:}
+  bucket-name: ${OSS_BUCKET_NAME:}
+  access-key-id: ${OSS_ACCESS_KEY_ID:}
+  access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+  # 另有 template-package、designer-preview 等 key 前缀与签名 TTL 配置，见完整 yml
 ```
+
+连接池可调：`HIKARI_MAX_LIFETIME_MS`、`HIKARI_IDLE_TIMEOUT_MS`、`HIKARI_KEEPALIVE_TIME_MS`（见 `application.yml` 注释）。
 
 ---
 
@@ -564,7 +651,18 @@ crypto:
 - 支持全局和商户级别的路由策略
 - 自动解密并返回 API Key
 
-### 5. 分页和搜索
+### 5. 模板设计器与类型路由
+- 草稿/资产/构建表与 **Save / Preview / Publish** 流水线
+- **`designerStrategyKey`** 与 `template_types.strategy_key`、导出服务对齐（见专文）
+
+### 6. 对象存储与分发
+- 模板包 **multipart 上传**、**`package_object_key`** 与 OSS 可选实现
+- 设计器产物与 **`/storage/**`**、`/packages/**` 静态分发策略
+
+### 7. 系统与财务能力（持续演进）
+- 系统 RBAC、会员与计价、订单/账单/积分/支付/提现等（详见 `docs/`）
+
+### 8. 分页和搜索
 - 活动列表支持分页查询
 - 支持关键词搜索（name/description）
 - 支持状态过滤
@@ -609,6 +707,7 @@ crypto:
 - `API_KEY_TEST_GUIDE.md` - API Key 测试指南
 - `RESOLVE_API_TEST_GUIDE.md` - Resolve API 测试指南
 - `DEVICE_HANDSHAKE_TEST.md` - 设备握手测试
+- **[TEMPLATE_DESIGNER_SPEC_CN.md](./TEMPLATE_DESIGNER_SPEC_CN.md)** - 模板设计器端到端说明
 
 ---
 
@@ -638,24 +737,27 @@ crypto:
 
 ## 待实现功能
 
-根据 README.md，以下功能待实现：
+README 中部分条目已过时；以下以 **当前代码倾向** 为准，仍可能演进：
+
 1. ✅ JWT 过滤器（已实现）
-2. ✅ 设备 token 认证（已实现）
-3. ⏳ AI Job 创建和查询
-4. ⏳ 支付和点数系统
-5. ⏳ 文件上传和存储
+2. ✅ 设备 token 认证（握手 + Bearer；入口 `permitAll` 策略见 `SecurityConfig` 注释）
+3. ✅ 模板包上传与对象存储可选接入（multipart + OSS）
+4. ✅ 模板设计器与模板类型字典（见专文）
+5. ⏳ **AI Job** 全生命周期产品化（表存在，领域规则视业务而定）
+6. ⏳ 支付/点数/订单等与第三方网关的完整生产闭环（表与 Admin API 已有大量实现，以 `docs/` 迁移文档为准）
+7. ⏳ **`/storage/**` 匿名访问** 在生产环境的收口（鉴权、签名 URL、专用下载域）
 
 ---
 
 ## 总结
 
-AI Photo Booth Platform 是一个功能完整的 Spring Boot 后端平台，提供了：
+AI Photo Booth Platform 是面向照片亭业务的 **Spring Boot 单体后端**，在统一 **`ApiResponse`** 契约下提供：
 
-1. **完整的用户认证和授权系统**（JWT + RBAC）
-2. **模板管理系统**（支持版本管理和软删除）
-3. **活动管理系统**（支持模板绑定和设备绑定）
-4. **设备管理系统**（支持握手认证和心跳）
-5. **AI 提供商管理系统**（支持能力配置、API Key 管理、路由策略）
-6. **智能 AI 解析服务**（支持多级优先级和成本过滤）
+1. **认证与授权**（JWT + RBAC + 设备握手 Token；商家含 `MERCHANT_STAFF`）
+2. **模板全链路**（类型字典、版本与包上传、`package_object_key`、软删除、**设计器** 与 image-pipeline 预览）
+3. **活动与设备**（活动-模板版本绑定、设备-活动分配、心跳与拉取模板列表）
+4. **AI 提供商与 Resolve**（能力、加密 Key、全局/商户路由策略）
+5. **系统管理**（用户/角色/菜单/权限、会员包、计价规则等）
+6. **财务与商业化相关 API**（订单、账单、积分、支付、提现、订阅、阶梯价等，细节见 `docs/`）
 
-系统采用分层架构，代码结构清晰，易于维护和扩展。所有 API 使用统一的响应格式，便于前端集成。
+建议新成员先读 **本文档** → **[TEMPLATE_DESIGNER_SPEC_CN.md](./TEMPLATE_DESIGNER_SPEC_CN.md)**（若做模板）→ 本地起服务对照 **Swagger**（`/swagger-ui.html`）与 **`db/migration`**。

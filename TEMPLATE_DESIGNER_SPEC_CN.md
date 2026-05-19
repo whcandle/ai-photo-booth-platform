@@ -8,9 +8,9 @@ alwaysApply: false
 
 本文档总结了在 **AI Photo Booth Platform** 中围绕模板设计器（Template Designer）所做的设计与实现工作，核心围绕：
 
-- 在 `templates` 表中增加 `designer_type` 字段；
-- 完整的 **Draft → Preview → Publish** 草稿/设计/发布流程；
-- 针对两种设计器类型：
+- 在 `templates` 表中增加 `designer_type` 字段，以及与 **`template_types.strategy_key`** 对齐的 API 字段 **`designerStrategyKey`**（导出与 Console UI 的策略键）；
+- 完整的 **Draft → Preview → Publish** 草稿/设计/发布流程，以及 **`TemplateDraftAdminController`** 提供的草稿查询与恢复；
+- 针对两种典型导出策略（与 `exportZip` 分支一致）：
   - `ID_PHOTO_V1`
   - `STYLE_PORTRAIT_V1`
 
@@ -93,6 +93,8 @@ template.setDesignerType(
 ```
 
 所有返回 `Template` 的模板列表/详情 API 会自动携带 `designerType` 字段。
+
+单条模板详情（如 `GET /api/v1/admin/templates/{id}`）在序列化时还会填充 **`designerStrategyKey`**（`Template` 实体上为 `@Transient`，不落库）：由当前 `designerType` 对应的 **`template_types.strategy_key`** 经 **`TemplateTypeRegistry`** 解析得到，与 **`TemplateDesignerExportService#exportZip`** 的分支键一致。Admin Console 的 **`DesignerEditor.vue`** 应以 **`designerStrategyKey`** 驱动区块显隐与 `formState` 规范化；路由参数 **`designerType`** 主要用于展示与创建草稿时的 **`editorType`** 入参。若二者语义不一致，以接口返回的 **`designerStrategyKey`** 为准。模板类型管理页（`TemplateTypes.vue`）可维护 **`designerSchemaKey`** 等元数据，与具体导出逻辑解耦程度以代码为准。
 
 #### 3.2 草稿相关三张表
 
@@ -178,7 +180,7 @@ template.setDesignerType(
 **草稿相关：**
 
 - `POST /drafts`
-  - 使用 `AdminService.CreateDraftRequest` 创建草稿；
+  - 使用 `TemplateDesignerService.CreateDraftRequest` 创建草稿；
 - `GET /drafts/{id}`
   - 返回 `TemplateDraft`；
 - `PUT /drafts/{id}`
@@ -205,6 +207,17 @@ template.setDesignerType(
   - 调用 `TemplateDesignerService.publishDraft` 完成导出 / 写 `template_builds` / 写 `template_versions` / 可选激活。
 
 所有接口返回统一封装 `ApiResponse<T>`。
+
+##### 4.2.1.1 `TemplateDraftAdminController`
+
+与 `TemplateDesignerController` **同前缀** `/api/v1/admin/designer`，通过 **Query 与路径** 与 `GET /drafts/{id}` 区分。
+
+**草稿查询（用于恢复编辑、只读页「克隆」前取 `PUBLISHED` 快照等）：**
+
+- `GET /drafts?templateId={}&baseVersionId={}&status=`
+  - 查询指定模板 + 基线版本下、指定 **`status`** 的 **最新一条** 草稿摘要（`DesignerDraftResumeDto`，无匹配时 `data` 为 `null`）。默认 `status=DRAFT`。`status=PUBLISHED` 时可取该基线下最近一次发布快照中的 `editorStateJson`。
+- `GET /drafts/latest-by-template?templateId={}&status=`
+  - 同模板下指定 **`status`** 的 **最新一条**（**不按** `baseVersionId` 过滤）。当「模板 + 基线 + PUBLISHED」查不到快照时，前端可 **回退** 调用此接口（例如发布后草稿仍关联旧 `base_version_id` 的场景）。默认 `status=PUBLISHED`。
 
 ##### 4.2.2 `TemplateDesignerService`
 
@@ -300,10 +313,12 @@ public byte[] exportZip(
 )
 ```
 
-- 根据 `editorType` 分发：
+- 根据 `editorType` 分发（通常与草稿表 **`editor_type`** 及 **`template_types.strategy_key`** 一致）：
   - `"ID_PHOTO_V1"` → `exportIdPhotoV1(...)`
   - `"STYLE_PORTRAIT_V1"` → `exportStylePortraitV1(...)`
   - 其他类型：直接返回 `baseZipBytes`。
+
+**说明**：新增策略时，应同时扩展 **`TemplateTypeRegistry` / `TemplateTypeRoutingService`**（或等价路由）与上述 `exportZip` 分支，并在 Console **`DesignerEditor`** 的策略配置中增加 UI 与 `formState` 形状。
 
 ###### 4.2.6.1 公共 Manifest 基础结构
 
@@ -442,9 +457,9 @@ public byte[] exportZip(
 
 ##### 6.3.1 `Templates.vue`
 
-- 创建模板弹窗中增加 `Designer Type` 下拉框：
-  - 支持 `GENERIC_V1 / ID_PHOTO_V1 / STYLE_PORTRAIT_V1`；
-- `newTemplate` 默认包括 `designerType: 'GENERIC_V1'`。
+- 创建模板弹窗中 **`Designer Type`** 下拉选项来自后端 **`template_types`** 列表（仅 **`enabled=true`** 的类型），选项值为类型的 **`code`**；若列表为空则提示无法创建。
+- `newTemplate.designerType` 默认取列表首项的 `code`（无固定写死为 `GENERIC_V1` 的要求，以接口返回为准）。
+- 模板列表可从封面/操作进入设计器：使用模板当前 **`designerType`** 与目标版本 id（通常优先 **ACTIVE**，否则取最新一条版本）。
 
 ##### 6.3.2 `Designer.vue`
 
@@ -460,17 +475,17 @@ public byte[] exportZip(
 
 职责：
 
-- 初始化时加载模板与版本信息；
-- 调用 `createDraft` 自动创建草稿：
-  - `templateId / baseVersionId / editorType / schemaVersion / editorStateJson`；
+- 初始化时加载模板与版本信息；从 **`getTemplate`** 读取 **`designerStrategyKey`**，用于 **`formState` 规范化、画布与 Info Panel 区块显隐**（路由上的 **`designerType`** 仅作展示与草稿 **`editorType`** 的默认来源）。
+- 草稿恢复：优先调用 **`listDesignerDrafts`**（`GET .../designer/drafts?templateId&baseVersionId&status=DRAFT`）复用未发布草稿；必要时 **`listLatestDesignerDraftByTemplate`** 回退；已发布 ACTIVE 版本可 **只读** 浏览，通过 **「克隆到草稿」** 再写入新草稿。
+- 调用 **`createDraft`** 创建新草稿时传入 `templateId / baseVersionId / editorType / schemaVersion / editorStateJson`。
 - 维护 `draftId`；
 - 渲染：
-  - 信息面板（Template Code / Designer Type / Version / Status / Draft ID）；
-  - 顶部操作按钮：`Save / Preview / Publish`；
-  - 中部 Fabric 画布（支持拖拽缩放矩形，代表布局区域）；
-  - 左侧 Info Panel 中根据 `designerType` 渲染不同配置面板：
-    - `ID_PHOTO_V1`：Segmentation 设置；
-    - `STYLE_PORTRAIT_V1`：Variants 列表及其参数；Style Image 上传。
+  - 信息面板（Template Code / Designer Type / **`designerStrategyKey`** / Version / Status / Draft ID）；
+  - 顶部操作按钮：`Save / Preview / Publish`（只读模式下禁用，仅 **克隆** 可用）；
+  - 中部 Fabric 画布（**`ID_PHOTO_V1`** 策略下支持拖拽缩放矩形表示 layout 区域）；
+  - 左侧 Info Panel 中根据 **`designerStrategyKey`** 渲染不同配置面板：
+    - **`ID_PHOTO_V1`**：Segmentation、背景等；
+    - **`STYLE_PORTRAIT_V1`**：Variants 列表及其参数；Style Image 上传。
 
 关键行为：
 
@@ -512,6 +527,13 @@ Adapter 行为：
     - 每个 Variant 的 Prompt / StyleImage / Params 编辑；
     - StyleImage 文件上传后，通过 `uploadDraftAsset` 上传到后端，并将 `assets/styles/{filename}` 写入 `variant.styleImage`，与后端导出逻辑一致。
 
+##### 6.3.4 前端 API 封装与契约（`ai-photo-booth-web-console`）
+
+- **`src/api/admin.js`**：`createDraft`、`updateDraft`、`uploadDraftAsset`、`previewDraft`（建议超时 **120s**）、`publishDraft`（建议超时 **180s**）、`listDesignerDrafts`、`listLatestDesignerDraftByTemplate`、`getTemplate`、`getTemplateDefaultBaselineManifest` 等。
+- **资产引用**：上传后应使用平台可解析的 **`/storage/designer/...`** 或 **`draftAsset://{id}`**，与 **`DraftAssetsResolver`** 一致。
+- **ZIP 内相对路径**：`rules.json` 中的 `assets/styles/...` 等为包内路径，**不能**当作相对浏览器当前路由（如 `/admin/designer/...`）拼成 URL；展示风格图等时需使用存储 URL 或专门解析逻辑（见 `DesignerEditor.vue` 内注释与辅助函数）。
+- **无包不可预览/发布**：基线版本无 **`packageUrl`** 时，前端可用 **`hasPackageSource`**（`src/utils/designerGuards.js`）等守卫禁用 Preview/Publish。
+
 ---
 
 ### 7. 与 image-pipeline 的集成
@@ -527,7 +549,29 @@ Adapter 行为：
 
 ---
 
-### 8. 总结与扩展点
+### 8. 关键源码索引与文档维护
+
+| 说明 | 路径（仓库内相对 `ai-photo-booth-platform` 或并列 `ai-photo-booth-web-console`） |
+|------|------|
+| 本文档 | `TEMPLATE_DESIGNER_SPEC_CN.md` |
+| 设计器写操作 REST | `src/main/java/com/mg/platform/web/admin/TemplateDesignerController.java` |
+| 设计器草稿查询 REST | `src/main/java/com/mg/platform/web/admin/TemplateDraftAdminController.java` |
+| 草稿/预览/发布服务 | `src/main/java/com/mg/platform/service/TemplateDesignerService.java` |
+| ZIP 导出适配 | `src/main/java/com/mg/platform/service/TemplateDesignerExportService.java` |
+| 模板实体（`designerType` + 瞬态 `designerStrategyKey`） | `src/main/java/com/mg/platform/domain/Template.java` |
+| Admin 模板 API 注释（`designerStrategyKey`） | `src/main/java/com/mg/platform/web/admin/AdminController.java`、`AdminService.java` |
+| Console 设计器 API | `ai-photo-booth-web-console/src/api/admin.js` |
+| 设计器编辑器页面 | `ai-photo-booth-web-console/src/pages/admin/DesignerEditor.vue` |
+| 设计器入口列表 | `ai-photo-booth-web-console/src/pages/admin/Designer.vue` |
+| 模板列表与进设计器 | `ai-photo-booth-web-console/src/pages/admin/Templates.vue` |
+| 模板类型管理 | `ai-photo-booth-web-console/src/pages/admin/TemplateTypes.vue` |
+| 无包守卫单测 | `ai-photo-booth-web-console/src/utils/designerGuards.test.js` |
+
+**文档维护**：当增加 `GET` 草稿查询、只读/克隆流程、**`designerStrategyKey`** 与 **`template_types`** 字段或调整超时策略时，请同步更新 **§3.1**、**§4.2.1.1**、**§6.3** 与上表。
+
+---
+
+### 9. 总结与扩展点
 
 本次工作在现有平台之上，构建了一条完整的 **模板设计流水线**：
 
@@ -541,14 +585,14 @@ Adapter 行为：
   - Preview / Publish API 与 image-pipeline 集成；
 - **前端**：
   - Admin Designer 菜单与路由；
-  - Templates 列表中显式 Designer Type；
+  - Templates 列表中显式 Designer Type（选项来自 **`template_types`**）；
   - Designer 主列表 + Editor 页面；
-  - 基于 Fabric.js 的交互式画布 + 按 Designer Type 的配置面板；
-  - 无缝的 Preview / Publish 用户体验。
+  - 基于 Fabric.js 的交互式画布 + 按 **`designerStrategyKey`** 的配置面板；
+  - 草稿恢复、只读已发布版本与克隆、Preview / Publish 长超时与守卫。
 
 后续可扩展方向：
 
-1. 支持更多 Designer Type（例如 `GENERIC_V1` 或视频类模板）：
+1. 支持更多设计器策略（在 **`template_types.strategy_key`** 与 **`exportZip`** 中注册，并在 `DesignerEditor.vue` 中增加策略配置与 UI）：
    - 在 `TemplateDesignerExportService` 中增加分支；
    - 在 `DesignerEditor.vue` 中增加新的 Adapter UI 与 `formState` 解析逻辑；
 2. 利用 `schemaVersion` 做 Editor Schema 的版本化；

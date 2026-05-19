@@ -25,12 +25,14 @@ mvn exec:java -Dexec.mainClass="com.mg.platform.util.PasswordGenerator"
 
 ## 3. 启动后端
 
+后端端口以 **`ai-photo-booth-platform/src/main/resources/application.yml`** 中 `server.port` 为准（常见为 **8089**）。
+
 ```bash
 cd ai-photo-booth-platform
 mvn spring-boot:run
 ```
 
-后端将在 `http://localhost:8080` 启动
+后端将在 `http://localhost:<port>` 启动（勿与仓库内旧文档写死的 8080 混淆）。
 
 ## 4. 启动前端
 

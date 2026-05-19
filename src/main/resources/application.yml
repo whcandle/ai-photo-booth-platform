@@ -64,7 +64,7 @@ designer:
   storage:
     base_path: ./storage/designer
   pipeline:
-    url: http://localhost:9002
+    url: ${PIPELINE_URL:http://localhost:9002}
 
 # object-storage: none（默认，不连 OSS）| oss（启用 OssObjectStorageService，需配置 oss.* / 环境变量）
 object-storage:
