@@ -16,4 +16,6 @@ public class MerchantCreateRequest {
     private String timezone;
     /** 默认 ACTIVE */
     private String status;
+    private String currency;
+    private java.math.BigDecimal commissionRate;
 }

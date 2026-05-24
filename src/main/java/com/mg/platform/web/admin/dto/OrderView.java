@@ -27,6 +27,17 @@ public class OrderView {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    private Integer orderType;
+    private Integer points;
+    private Long planId;
+    private String payChannel;
+    private String thirdPartyNo;
+    private String sessionId;
+    private String eventName;
+    private String templateName;
+    private String planName;
+    private String payerAccount;
+
     public static OrderView fromEntity(OrderRecord entity) {
         OrderView view = new OrderView();
         view.setId(entity.getId());
@@ -57,7 +68,7 @@ public class OrderView {
         view.setAmount(entity.getTotalAmount());
         view.setMerchantIncome(entity.getMerchantIncome());
         view.setPlatformIncome(entity.getPlatformIncome());
-        view.setCurrency("CNY");
+        view.setCurrency(entity.getCurrency());
         String statusCode = entity.getStatus() == null ? null : String.valueOf(entity.getStatus());
         view.setStatusCode(statusCode);
         view.setStatus(toSemanticStatus(statusCode));
@@ -67,6 +78,14 @@ public class OrderView {
         view.setRemark(entity.getPayChannel());
         view.setCreatedAt(entity.getCreateTime());
         view.setUpdatedAt(entity.getPayTime());
+
+        view.setOrderType(entity.getOrderType() == null ? null : entity.getOrderType().intValue());
+        view.setPoints(entity.getPoints());
+        view.setPlanId(entity.getPlanId());
+        view.setPayChannel(entity.getPayChannel());
+        view.setThirdPartyNo(entity.getThirdPartyNo());
+        view.setSessionId(entity.getSessionId());
+        view.setPayerAccount(entity.getPayerAccount());
         return view;
     }
 

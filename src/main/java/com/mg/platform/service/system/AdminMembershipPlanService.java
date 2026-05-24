@@ -22,8 +22,6 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class AdminMembershipPlanService {
-    private static final Set<Integer> ALLOWED_DURATION_MONTHS = Set.of(1, 3, 6, 12);
-
     private final MembershipPlanRepository membershipPlanRepository;
     private final UserRepository userRepository;
 
@@ -33,7 +31,7 @@ public class AdminMembershipPlanService {
                                           Integer pageSize,
                                           String name,
                                           String status,
-                                          Integer durationMonths) {
+                                          Integer durationDays) {
         int pn = (pageNum == null || pageNum < 1) ? 1 : pageNum;
         int ps = (pageSize == null || pageSize < 1) ? 10 : pageSize;
 
@@ -46,7 +44,7 @@ public class AdminMembershipPlanService {
                     if (status == null || status.isBlank()) return true;
                     return status.equalsIgnoreCase(p.getStatus());
                 })
-                .filter(p -> durationMonths == null ? true : durationMonths.equals(p.getDurationMonths()))
+                .filter(p -> durationDays == null ? true : durationDays.equals(p.getDurationDays()))
                 .sorted(Comparator.comparing(MembershipPlan::getId).reversed())
                 .collect(Collectors.toList());
 
@@ -92,16 +90,19 @@ public class AdminMembershipPlanService {
 
     private void applyFromRequest(MembershipPlan plan, MembershipPlanCreateRequest request, boolean isCreate) {
         validateRequired(request);
-        int durationMonths = normalizeDurationMonths(request.getDurationMonths());
+        int durationDays = normalizeDurationDays(request.getDurationDays());
 
         plan.setName(request.getName().trim());
-        plan.setDurationMonths(durationMonths);
-        plan.setBillingPeriod(durationMonths == 12 ? "YEAR" : "MONTH");
+        plan.setDurationDays(durationDays);
+        plan.setBillingPeriod("DAY");
 
         BigDecimal priceAmount = request.getPriceAmount();
         if (priceAmount == null) throw new RuntimeException("priceAmount is required");
         if (priceAmount.compareTo(BigDecimal.ZERO) < 0) throw new RuntimeException("priceAmount must be >= 0");
         plan.setPriceAmount(priceAmount);
+
+        String priceCurrency = request.getPriceCurrency();
+        plan.setPriceCurrency(priceCurrency == null || priceCurrency.isBlank() ? "USD" : priceCurrency.trim());
 
         Integer includedCredits = request.getIncludedCredits();
         if (includedCredits == null) includedCredits = 0;
@@ -121,15 +122,18 @@ public class AdminMembershipPlanService {
             if (request.getName().isBlank()) throw new RuntimeException("name is required");
             plan.setName(request.getName().trim());
         }
-        if (request.getDurationMonths() != null) {
-            int dm = normalizeDurationMonths(request.getDurationMonths());
-            plan.setDurationMonths(dm);
-            plan.setBillingPeriod(dm == 12 ? "YEAR" : "MONTH");
+        if (request.getDurationDays() != null) {
+            int dd = normalizeDurationDays(request.getDurationDays());
+            plan.setDurationDays(dd);
+            plan.setBillingPeriod("DAY");
         }
         if (request.getPriceAmount() != null) {
             BigDecimal priceAmount = request.getPriceAmount();
             if (priceAmount.compareTo(BigDecimal.ZERO) < 0) throw new RuntimeException("priceAmount must be >= 0");
             plan.setPriceAmount(priceAmount);
+        }
+        if (request.getPriceCurrency() != null) {
+            plan.setPriceCurrency(request.getPriceCurrency().trim());
         }
         if (request.getIncludedCredits() != null) {
             Integer includedCredits = request.getIncludedCredits();
@@ -147,16 +151,16 @@ public class AdminMembershipPlanService {
     private void validateRequired(MembershipPlanCreateRequest request) {
         if (request == null) throw new RuntimeException("request is required");
         if (request.getName() == null || request.getName().isBlank()) throw new RuntimeException("name is required");
-        if (request.getDurationMonths() == null) throw new RuntimeException("durationMonths is required");
+        if (request.getDurationDays() == null) throw new RuntimeException("durationDays is required");
         if (request.getPriceAmount() == null) throw new RuntimeException("priceAmount is required");
     }
 
-    private int normalizeDurationMonths(Integer durationMonths) {
-        if (durationMonths == null) throw new RuntimeException("durationMonths is required");
-        if (!ALLOWED_DURATION_MONTHS.contains(durationMonths)) {
-            throw new RuntimeException("durationMonths must be one of 1/3/6/12");
+    private int normalizeDurationDays(Integer durationDays) {
+        if (durationDays == null) throw new RuntimeException("durationDays is required");
+        if (durationDays <= 0) {
+            throw new RuntimeException("durationDays must be greater than 0");
         }
-        return durationMonths;
+        return durationDays;
     }
 
     private String normalizeStatus(String status) {

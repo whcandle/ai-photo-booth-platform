@@ -31,7 +31,7 @@ public class MembershipPlan extends BaseEntity {
     private String name;
 
     @Column(name = "duration", nullable = false)
-    private Integer durationMonths;
+    private Integer durationDays;
 
     @Column(name = "billing_period", nullable = false, length = 16)
     private String billingPeriod = "YEAR";

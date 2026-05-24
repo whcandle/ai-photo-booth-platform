@@ -35,4 +35,10 @@ public class Merchant extends BaseEntity {
 
     @Column(nullable = false, length = 64)
     private String timezone = "Asia/Shanghai";
+
+    @Column(nullable = false, length = 8)
+    private String currency = "USD";
+
+    @Column(name = "commission_rate", precision = 10, scale = 4)
+    private java.math.BigDecimal commissionRate = java.math.BigDecimal.ZERO;
 }
