@@ -7,8 +7,9 @@ import java.math.BigDecimal;
 @Data
 public class MembershipPlanCreateRequest {
     private String name;
-    private Integer durationMonths; // 1/3/6/12
+    private Integer durationDays; // 1/3/6/12
     private BigDecimal priceAmount;
+    private String priceCurrency; // USD/CNY
     private Integer includedCredits;
     private String status; // ACTIVE/INACTIVE
     private String description;

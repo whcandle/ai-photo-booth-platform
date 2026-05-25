@@ -12,4 +12,6 @@ public class MerchantUpdateRequest {
     private String contactEmail;
     private String country;
     private String timezone;
+    private String currency;
+    private java.math.BigDecimal commissionRate;
 }

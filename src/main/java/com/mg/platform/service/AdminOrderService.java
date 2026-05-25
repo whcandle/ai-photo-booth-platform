@@ -2,8 +2,14 @@ package com.mg.platform.service;
 
 import com.mg.platform.domain.LegacyOrderRecord;
 import com.mg.platform.domain.Merchant;
+import com.mg.platform.domain.Activity;
+import com.mg.platform.domain.Template;
+import com.mg.platform.domain.MembershipPlan;
 import com.mg.platform.repo.LegacyOrderRepository;
 import com.mg.platform.repo.MerchantRepository;
+import com.mg.platform.repo.ActivityRepository;
+import com.mg.platform.repo.TemplateRepository;
+import com.mg.platform.repo.MembershipPlanRepository;
 import com.mg.platform.web.admin.dto.OrderView;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -23,6 +29,9 @@ import java.util.stream.Collectors;
 public class AdminOrderService {
     private final LegacyOrderRepository legacyOrderRepository;
     private final MerchantRepository merchantRepository;
+    private final ActivityRepository activityRepository;
+    private final TemplateRepository templateRepository;
+    private final MembershipPlanRepository membershipPlanRepository;
 
     public record PagedOrdersView(List<OrderView> records, long total) {}
 
@@ -55,6 +64,51 @@ public class AdminOrderService {
         List<OrderView> records = page.getContent().stream()
                 .map(order -> OrderView.fromLegacyEntity(order, merchantNameMap.get(order.getMerchantId())))
                 .toList();
+
+        // Batch fetch event names, template names, plan names
+        java.util.Set<Long> eventIds = page.getContent().stream()
+                .map(LegacyOrderRecord::getEventId)
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        java.util.Set<Long> templateIds = page.getContent().stream()
+                .map(LegacyOrderRecord::getTemplateId)
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        java.util.Set<Long> planIds = page.getContent().stream()
+                .map(LegacyOrderRecord::getPlanId)
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+
+        java.util.Map<Long, String> eventNameMap = eventIds.isEmpty() ? java.util.Collections.emptyMap() :
+                activityRepository.findAllById(eventIds).stream()
+                        .collect(Collectors.toMap(Activity::getId, Activity::getName, (a, b) -> a));
+
+        java.util.Map<Long, String> templateNameMap = templateIds.isEmpty() ? java.util.Collections.emptyMap() :
+                templateRepository.findAllById(templateIds).stream()
+                        .collect(Collectors.toMap(Template::getId, Template::getName, (a, b) -> a));
+
+        java.util.Map<Long, String> planNameMap = planIds.isEmpty() ? java.util.Collections.emptyMap() :
+                membershipPlanRepository.findAllById(planIds).stream()
+                        .collect(Collectors.toMap(MembershipPlan::getId, MembershipPlan::getName, (a, b) -> a));
+
+        records.forEach(view -> {
+            LegacyOrderRecord entity = page.getContent().stream()
+                    .filter(o -> o.getOrderId().equals(view.getId()))
+                    .findFirst()
+                    .orElse(null);
+            if (entity != null) {
+                if (entity.getEventId() != null) {
+                    view.setEventName(eventNameMap.get(entity.getEventId()));
+                }
+                if (entity.getTemplateId() != null) {
+                    view.setTemplateName(templateNameMap.get(entity.getTemplateId()));
+                }
+                if (entity.getPlanId() != null) {
+                    view.setPlanName(planNameMap.get(entity.getPlanId()));
+                }
+            }
+        });
+
         return new PagedOrdersView(records, page.getTotalElements());
     }
 
@@ -66,7 +120,19 @@ public class AdminOrderService {
         Map<Long, String> merchantNameMap = merchantRepository.findAll().stream()
                 .collect(Collectors.toMap(Merchant::getId, Merchant::getName, (a, b) -> a));
         return legacyOrderRepository.findById(id)
-                .map(order -> OrderView.fromLegacyEntity(order, merchantNameMap.get(order.getMerchantId())));
+                .map(order -> {
+                    OrderView view = OrderView.fromLegacyEntity(order, merchantNameMap.get(order.getMerchantId()));
+                    if (order.getEventId() != null) {
+                        activityRepository.findById(order.getEventId()).ifPresent(e -> view.setEventName(e.getName()));
+                    }
+                    if (order.getTemplateId() != null) {
+                        templateRepository.findById(order.getTemplateId()).ifPresent(t -> view.setTemplateName(t.getName()));
+                    }
+                    if (order.getPlanId() != null) {
+                        membershipPlanRepository.findById(order.getPlanId()).ifPresent(p -> view.setPlanName(p.getName()));
+                    }
+                    return view;
+                });
     }
 
     private Byte parseOrderStatus(String statusRaw) {

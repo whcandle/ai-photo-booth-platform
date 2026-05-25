@@ -55,6 +55,21 @@ public class LegacyOrderRecord {
     @Column(name = "session_id")
     private String sessionId;
 
+    @Column(name = "order_type")
+    private Byte orderType;
+
+    @Column(name = "points")
+    private Integer points;
+
+    @Column(name = "plan_id")
+    private Long planId;
+
+    @Column(name = "payer_account")
+    private String payerAccount;
+
+    @Column(name = "currency")
+    private String currency = "USD";
+
     @Column(name = "create_time")
     private LocalDateTime createTime;
 

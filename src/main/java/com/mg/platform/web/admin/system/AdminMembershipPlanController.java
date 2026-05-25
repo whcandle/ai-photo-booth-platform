@@ -21,10 +21,10 @@ public class AdminMembershipPlanController {
             @RequestParam(defaultValue = "10") Integer pageSize,
             @RequestParam(required = false) String name,
             @RequestParam(required = false) String status,
-            @RequestParam(required = false) Integer durationMonths
+            @RequestParam(required = false) Integer durationDays
     ) {
         try {
-            return ApiResponse.success(membershipPlanService.listPlans(pageNum, pageSize, name, status, durationMonths));
+            return ApiResponse.success(membershipPlanService.listPlans(pageNum, pageSize, name, status, durationDays));
         } catch (Exception e) {
             return ApiResponse.error(e.getMessage());
         }

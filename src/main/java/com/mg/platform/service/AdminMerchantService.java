@@ -71,6 +71,8 @@ public class AdminMerchantService {
         m.setContactEmail(trimToNull(request.getContactEmail()));
         m.setCountry(trimToNull(request.getCountry()));
         m.setTimezone(StringUtils.hasText(request.getTimezone()) ? request.getTimezone().trim() : DEFAULT_TIMEZONE);
+        m.setCurrency(StringUtils.hasText(request.getCurrency()) ? request.getCurrency().trim() : "USD");
+        m.setCommissionRate(request.getCommissionRate() != null ? request.getCommissionRate() : java.math.BigDecimal.ZERO);
         return merchantRepository.save(m);
     }
 
@@ -112,6 +114,12 @@ public class AdminMerchantService {
         }
         if (StringUtils.hasText(request.getTimezone())) {
             m.setTimezone(request.getTimezone().trim());
+        }
+        if (StringUtils.hasText(request.getCurrency())) {
+            m.setCurrency(request.getCurrency().trim());
+        }
+        if (request.getCommissionRate() != null) {
+            m.setCommissionRate(request.getCommissionRate());
         }
         return merchantRepository.save(m);
     }

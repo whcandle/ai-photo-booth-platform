@@ -24,7 +24,7 @@ public class MerchantSubscriptionView {
     public static class PlanSummary {
         private Long id;
         private String name;
-        private Integer durationMonths;
+        private Integer durationDays;
         private Integer includedCredits;
         private String description;
     }
@@ -47,7 +47,7 @@ public class MerchantSubscriptionView {
             PlanSummary summary = new PlanSummary();
             summary.setId(plan.getId());
             summary.setName(plan.getName());
-            summary.setDurationMonths(plan.getDurationMonths());
+            summary.setDurationDays(plan.getDurationDays());
             summary.setIncludedCredits(plan.getIncludedCredits());
             summary.setDescription(plan.getDescription());
             view.setPlan(summary);
